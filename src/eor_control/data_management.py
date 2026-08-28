@@ -1483,6 +1483,18 @@ class ProjectMeasurementWriter:
             self._phase_completed(path, stage_name)
         return path
 
+    def checkpoint_current_phase(self) -> Path | None:
+        """Flush durable data without completing the resumable measurement phase."""
+        with self._lock:
+            writer = self._writer
+            path = self._path
+            has_records = self._phase_has_records
+        if writer is None or path is None or not has_records:
+            return None
+        writer.flush()
+        self._enqueue_nas_snapshot(path)
+        return path
+
     def _enqueue_nas_snapshot(self, path: Path) -> None:
         if self._nas_sync is None or not self._nas_sync.enabled:
             return

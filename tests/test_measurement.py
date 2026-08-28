@@ -399,6 +399,66 @@ def test_snapshot_keeps_raw_pressure_while_pid_value_is_filtered() -> None:
     assert second.snapshot.line_pressure_bar == pytest.approx(100.0)
 
 
+def test_measurement_volume_reset_preserves_idle_pressure_filter_state() -> None:
+    measurement_service, _, _, _, _ = service()
+
+    class BurstDaq(SimulatedDataAcquisition):
+        line_bursts = iter(([2.0] * 20, [2.5] * 20))
+
+        def read_voltages(self, channel: str, number_of_samples: int) -> list[float]:
+            assert number_of_samples == 20
+            if channel == "line_pressure":
+                return list(next(self.line_bursts))
+            return [1.5] * number_of_samples
+
+    measurement_service._daq = BurstDaq()
+    idle = measurement_service.sample_once(active_stage="water", valve_percent=0.0)
+
+    measurement_service.reset_injected_volume_tracking()
+    measuring = measurement_service.sample_once(
+        active_stage="water", valve_percent=0.0
+    )
+
+    assert idle.snapshot.line_pressure_bar == pytest.approx(100.0)
+    assert measuring.snapshot.raw_line_pressure_bar == pytest.approx(150.0)
+    assert measuring.snapshot.line_pressure_bar == pytest.approx(100.0)
+
+
+def test_volume_tracking_resumes_for_same_context_and_resets_for_new_stage() -> None:
+    measurement_service, _, injection, _, _ = service()
+
+    assert measurement_service.start_or_resume_volume_tracking((1, 10))
+    first = measurement_service.sample_once(active_stage="cold water", valve_percent=0.0)
+    injection.remaining_volume_ml = 247.5
+    before_stop = measurement_service.sample_once(
+        active_stage="cold water", valve_percent=0.0
+    )
+
+    measurement_service.suspend_volume_tracking()
+    injection.remaining_volume_ml = 240.0
+    stopped = measurement_service.sample_once(
+        active_stage="cold water", valve_percent=0.0
+    )
+    assert not measurement_service.start_or_resume_volume_tracking((1, 10))
+    resumed_at_current_position = measurement_service.sample_once(
+        active_stage="cold water", valve_percent=0.0
+    )
+    injection.remaining_volume_ml = 238.0
+    resumed = measurement_service.sample_once(active_stage="cold water", valve_percent=0.0)
+
+    assert measurement_service.start_or_resume_volume_tracking((1, 11))
+    next_stage = measurement_service.sample_once(
+        active_stage="warm water", valve_percent=0.0
+    )
+
+    assert first.injection_net_volume_ml == pytest.approx(0.0)
+    assert before_stop.injection_net_volume_ml == pytest.approx(2.5)
+    assert stopped.injection_net_volume_ml == pytest.approx(2.5)
+    assert resumed_at_current_position.injection_net_volume_ml == pytest.approx(2.5)
+    assert resumed.injection_net_volume_ml == pytest.approx(4.5)
+    assert next_stage.injection_net_volume_ml == pytest.approx(0.0)
+
+
 def test_snapshot_distinguishes_last_raw_median_and_filtered_voltage() -> None:
     measurement_service, _, _, _, _ = service()
 

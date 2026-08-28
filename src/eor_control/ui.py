@@ -11510,6 +11510,22 @@ class DashboardWindow(QMainWindow):
         manager = self._devices.connection_manager
         return manager is None or manager.all_enabled_connected
 
+    def _selected_measurement_context(self) -> tuple[int, int] | None:
+        project_id = self._project.currentData()
+        stage_id = self._stage.currentData()
+        if not isinstance(project_id, int) or not isinstance(stage_id, int):
+            return None
+        return project_id, stage_id
+
+    def _measurement_start_action_text(self) -> str:
+        context = self._selected_measurement_context()
+        resumable = (
+            not self._runtime.running
+            and context is not None
+            and self._control_loop.can_resume_volume_tracking(context)
+        )
+        return "Mérés folytatása" if resumable else "Mérés indítása"
+
     def _start(self) -> None:
         if not self._measurement_start_allowed():
             self._show_error(
@@ -11599,7 +11615,11 @@ class DashboardWindow(QMainWindow):
         dialog = PreflightDialog(
             report,
             self,
-            accept_text=("Mérés indítása" if start_measurement else "Tovább az előkészítéshez"),
+            accept_text=(
+                self._measurement_start_action_text()
+                if start_measurement
+                else "Tovább az előkészítéshez"
+            ),
         )
 
         def preflight_finished(result_code: int) -> None:
@@ -11726,9 +11746,11 @@ class DashboardWindow(QMainWindow):
 
     def _complete_measurement_start(self, settings: RuntimeSettings) -> None:
         self._diagnostic_measurement_id = uuid4().hex
-        section_id = self._stage.currentData()
-        self._diagnostic_section_id = section_id if isinstance(section_id, int) else None
-        self._control_loop.reset_injected_volume_tracking()
+        context = self._selected_measurement_context()
+        if context is None:
+            raise RuntimeError("a térfogatkövetéshez projektet és szakaszt kell választani")
+        self._diagnostic_section_id = context[1]
+        self._control_loop.start_or_resume_volume_tracking(context)
         self._measurement_time_origin = None
         self._last_cycle_result = None
         self._times.clear()
@@ -12352,12 +12374,16 @@ class DashboardWindow(QMainWindow):
         self._show_error(f"A mérés nem indítható: {message}")
         self._refresh_state()
 
+    def _checkpoint_measurement_for_resume(self) -> Path | None:
+        self._control_loop.suspend_volume_tracking()
+        return self._measurement_writer.checkpoint_current_phase()
+
     def _stop(self) -> None:
         try:
             if self._pump_control is not None:
                 self._pump_control.set_remote_supervision_active(False)
             self._runtime.stop()
-            self._measurement_writer.complete_current_phase()
+            self._checkpoint_measurement_for_resume()
             self._devices.stop()
             if self._pump_control is not None:
                 self._pump_control.observe_safe_stop()
@@ -12437,7 +12463,7 @@ class DashboardWindow(QMainWindow):
     def _emergency_stop(self) -> None:
         if self._runtime.running:
             self._runtime.stop()
-        self._measurement_writer.complete_current_phase()
+        self._checkpoint_measurement_for_resume()
         self._set_active_alarm("RETESSZELT HIBA: kézi vészleállítás")
         if self._run_mode is RunMode.HARDWARE:
             self._handle_critical_hardware_fault("kézi vészleállítás")
@@ -12834,7 +12860,7 @@ class DashboardWindow(QMainWindow):
                 self._runtime.stop()
             if self._devices.status.state is not ApplicationState.FAULT:
                 self._devices.emergency_stop(f"simulation safety interlock: {coded_reason}")
-            self._measurement_writer.complete_current_phase()
+            self._checkpoint_measurement_for_resume()
             self._set_all_connections("HIBA", ok=False)
             self._refresh_state()
         elif snapshot.quality is not DataQuality.GOOD:
@@ -13034,7 +13060,7 @@ class DashboardWindow(QMainWindow):
             return
         if self._devices.status.state is not ApplicationState.FAULT:
             self._devices.emergency_stop(f"control runtime failed: {message}")
-        self._measurement_writer.complete_current_phase()
+        self._checkpoint_measurement_for_resume()
         self._set_all_connections("HIBA", ok=False)
         self._refresh_state()
 
@@ -13055,7 +13081,7 @@ class DashboardWindow(QMainWindow):
                     self._runtime.stop()
                 except Exception as error:
                     release_errors.append(f"vezérlési ciklus: {error}")
-            self._measurement_writer.complete_current_phase()
+            self._checkpoint_measurement_for_resume()
             if self._devices.status.state is not ApplicationState.FAULT:
                 try:
                     self._devices.emergency_stop(f"critical hardware fault: {message}")
@@ -13114,7 +13140,7 @@ class DashboardWindow(QMainWindow):
                     self._runtime.stop()
                 except Exception as error:
                     errors.append(f"vezérlési ciklus: {error}")
-            self._measurement_writer.complete_current_phase()
+            self._checkpoint_measurement_for_resume()
             if self._devices.status.state is not ApplicationState.FAULT:
                 try:
                     self._devices.emergency_stop(f"critical hardware fault: {message}")
@@ -13306,6 +13332,7 @@ class DashboardWindow(QMainWindow):
             and measurement_start_allowed
         )
         measurement_start_ready = direct_start or prepared_start
+        self._start_button.setText(self._measurement_start_action_text())
         self._start_button.setEnabled(measurement_start_ready)
         if not project_selected:
             self._start_button.setToolTip("Válasszon aktív projektet és mérési szakaszt.")

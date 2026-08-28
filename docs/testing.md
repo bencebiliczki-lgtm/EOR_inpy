@@ -144,6 +144,13 @@ szétválasztását, a 0,9 V → −10 bar érvényes extrapolációt, az elektr
 hibatartományt, a nem véges, STALE és kapcsolatvesztési minőségeket, a vonali PID
 minőségi tiltását, az egyszeres EMA-t, valamint az adatbázis v1→v3 adatvesztésmentes
 migrációját és a régi CSV-k biztonsági másolatos bővítését.
+A mérésindítási regresszió azt is igazolja, hogy a térfogat-referencia nullázása nem
+nullázza az IDLE állapotban már beállt analóg nyomásszűrőket.
+Az újraindítási regresszió ellenőrzi, hogy azonos projekt és szakasz STOP vagy hiba
+utáni folytatása egyetlen adatbázis-fázisban marad, és a nettó befecskendezett
+térfogat nem indul újra nulláról. Másik szakasz kiválasztása továbbra is új
+térfogat-referenciát nyit. A dashboard-regresszió STOP után az aktív szakasznál a
+`Mérés folytatása` gombfeliratot is ellenőrzi.
 Ugyanez a tesztmátrix a differenciálnyomás-csatornán is lefedi a valid
 extrapolációt, elektromos/fizikai tartományhibát, STALE és kapcsolatvesztési
 reteszelést, az önálló szűrőbeállítások tartós visszatöltését, valamint a

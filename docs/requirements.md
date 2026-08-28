@@ -88,6 +88,17 @@ A mintavételi gyakoriság 1 másodperc és 1 óra között konfigurálható. A 
   utolsó nyers, medián és szűrt feszültség, a nyers mediánnyomás, a szűrt nyomás,
   időbélyeg, mintakor, valamint `GOOD`, `STALE`, `INVALID`, `OUT_OF_RANGE` vagy
   `DISCONNECTED` minőség indoklással.
+- A mérés indítása ne nullázza a dashboard IDLE állapotában már beállt vonali vagy
+  differenciálnyomás-szűrőt; a mérési runtime ugyanazt a folyamatos adatút- és
+  szűrőállapotot használja tovább.
+- Kézi STOP vagy hiba utáni újraindítás azonos projekt és azonos mérési szakasz
+  esetén ugyanazt az adatbázis-fázist és nettó pumpatérfogat-referenciát folytassa.
+  Új fázis és nulláról induló nettó térfogat csak projekt- vagy szakaszváltáskor
+  kezdődjön. A STOP és a hiba tartós ellenőrzőpontot készítsen a fázis lezárása
+  nélkül; az alkalmazás szabályos bezárása lezárhatja az aktuális fázist.
+- Ha a kiválasztott projekt–szakasz folytatható fázissal rendelkezik, a fő
+  indítógomb és az előellenőrző párbeszédpanel művelete `Mérés folytatása` legyen;
+  új szakasznál maradjon `Mérés indítása`.
 - Az elektromos hibahatár és a fizikai hihetőségi tartomány a kalibrációs
   végpontoktól független, tartós hardverbeállítás legyen. A 0,5–5,5 V és
   −15–420 bar értékek csak fizikailag még nem validált induló alapértékek.

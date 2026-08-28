@@ -10,7 +10,7 @@ import pytest
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PySide6.QtCore import QSettings, Qt  # noqa: E402
+from PySide6.QtCore import QSettings, Qt, QTimer  # noqa: E402
 from PySide6.QtWidgets import (  # noqa: E402
     QAbstractItemView,
     QAbstractScrollArea,
@@ -4365,6 +4365,7 @@ def test_dashboard_loads_projects_and_stages_from_sqlite(
     window._stop()
     assert window._devices.status.state is ApplicationState.READY
     assert not window._runtime.running
+    assert window._start_button.text() == "Mérés folytatása"
     assert len(window._times) == 0
     assert window._jacket_label.text() == "— bar"
     measurement_path = window._measurement_writer.current_path

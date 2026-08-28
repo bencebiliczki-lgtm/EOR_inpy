@@ -76,15 +76,49 @@ class MeasurementService:
         self._latest_pressure_readings: dict[str, AnalogPressureReading] = {}
         self._initial_jacket_volume_ml: float | None = None
         self._initial_injection_volume_ml: float | None = None
+        self._volume_tracking_context: tuple[int, int] | None = None
+        self._volume_tracking_suspended = False
+        self._jacket_volume_offset_ml = 0.0
+        self._injection_volume_offset_ml = 0.0
+        self._latest_jacket_net_volume_ml = 0.0
+        self._latest_injection_net_volume_ml = 0.0
         self._pump_sequences = {"jacket": 0, "injection": 0}
         self._analog_sequences = {"line_pressure": 0, "differential_pressure": 0}
 
     def reset_injected_volume_tracking(self) -> None:
-        """Start the injected-volume counter from the next acquired pump status."""
+        """Start volume counters without interrupting continuous pressure filtering."""
+        self._volume_tracking_context = None
+        self._volume_tracking_suspended = False
+        self._jacket_volume_offset_ml = 0.0
+        self._injection_volume_offset_ml = 0.0
+        self._latest_jacket_net_volume_ml = 0.0
+        self._latest_injection_net_volume_ml = 0.0
         self._initial_jacket_volume_ml = None
         self._initial_injection_volume_ml = None
-        for signal_filter in self._analog_filters.values():
-            signal_filter.reset()
+
+    def start_or_resume_volume_tracking(self, context: tuple[int, int]) -> bool:
+        """Reset counters only when the selected project or stage has changed."""
+        changed = context != self._volume_tracking_context
+        if changed:
+            self._jacket_volume_offset_ml = 0.0
+            self._injection_volume_offset_ml = 0.0
+            self._latest_jacket_net_volume_ml = 0.0
+            self._latest_injection_net_volume_ml = 0.0
+        else:
+            self._jacket_volume_offset_ml = self._latest_jacket_net_volume_ml
+            self._injection_volume_offset_ml = self._latest_injection_net_volume_ml
+        self._volume_tracking_context = context
+        self._initial_jacket_volume_ml = None
+        self._initial_injection_volume_ml = None
+        self._volume_tracking_suspended = False
+        return changed
+
+    def suspend_volume_tracking(self) -> None:
+        """Freeze accumulated volumes while measurement acquisition is stopped."""
+        self._volume_tracking_suspended = True
+
+    def can_resume_volume_tracking(self, context: tuple[int, int]) -> bool:
+        return context == self._volume_tracking_context
 
     def read_pressure_inputs_individually(
         self,
@@ -121,9 +155,17 @@ class MeasurementService:
         injection, injection_quality, injection_pressure_reading = self._read_enabled_pump(
             self._injection_pump, "injection"
         )
-        if "jacket" in self._enabled_pumps and self._initial_jacket_volume_ml is None:
+        if (
+            not self._volume_tracking_suspended
+            and "jacket" in self._enabled_pumps
+            and self._initial_jacket_volume_ml is None
+        ):
             self._initial_jacket_volume_ml = jacket.remaining_volume_ml
-        if "injection" in self._enabled_pumps and self._initial_injection_volume_ml is None:
+        if (
+            not self._volume_tracking_suspended
+            and "injection" in self._enabled_pumps
+            and self._initial_injection_volume_ml is None
+        ):
             self._initial_injection_volume_ml = injection.remaining_volume_ml
 
         pressure_readings = self._read_configured_pressures()
@@ -186,25 +228,40 @@ class MeasurementService:
             require_jacket_pump="jacket" in self._enabled_pumps,
             require_injection_pump="injection" in self._enabled_pumps,
         )
-        record = MeasurementRecord(
-            snapshot=snapshot,
-            injected_volume_ml=(
+        injection_net_volume_ml = (
+            self._latest_injection_net_volume_ml
+            if self._volume_tracking_suspended
+            else self._injection_volume_offset_ml
+            + (
                 (
                     injection.remaining_volume_ml
                     if self._initial_injection_volume_ml is None
                     else self._initial_injection_volume_ml
                 )
                 - injection.remaining_volume_ml
-            ),
-            active_stage=active_stage,
-            jacket_net_volume_ml=(
+            )
+        )
+        jacket_net_volume_ml = (
+            self._latest_jacket_net_volume_ml
+            if self._volume_tracking_suspended
+            else self._jacket_volume_offset_ml
+            + (
                 (
                     jacket.remaining_volume_ml
                     if self._initial_jacket_volume_ml is None
                     else self._initial_jacket_volume_ml
                 )
                 - jacket.remaining_volume_ml
-            ),
+            )
+        )
+        if not self._volume_tracking_suspended:
+            self._latest_injection_net_volume_ml = injection_net_volume_ml
+            self._latest_jacket_net_volume_ml = jacket_net_volume_ml
+        record = MeasurementRecord(
+            snapshot=snapshot,
+            injected_volume_ml=injection_net_volume_ml,
+            active_stage=active_stage,
+            jacket_net_volume_ml=jacket_net_volume_ml,
             safety_reasons=decision.reasons,
         )
         if persist and self._persistence_enabled:

@@ -34,6 +34,12 @@ eseményeket, az `export_history` az exportnapló számára fenntartott szerkeze
 tartalmazza. Az Excel-export az adatbázist nem módosítja, ezért jelenleg nem ír az
 `export_history` táblába.
 
+A normál STOP és a mérési hiba nem zárja le a fázist, hanem kiüríti az aszinkron
+írósort és tartós adatbázis-ellenőrzőpontot készít. Azonos projekt és szakasz
+újraindítása ezért ugyanahhoz a fázisazonosítóhoz ír tovább; szakaszváltás vagy az
+alkalmazás szabályos bezárása zárja le a fázist. Az újraindítás minden esetben újra
+lefuttatja az előellenőrzést és a biztonsági reteszek vizsgálatát.
+
 Indexek:
 
 - `idx_measurements_phase_time (phase_id, recorded_at)`;

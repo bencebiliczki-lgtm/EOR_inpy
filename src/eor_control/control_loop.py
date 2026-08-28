@@ -214,6 +214,15 @@ class ControlLoop:
     def reset_injected_volume_tracking(self) -> None:
         self._measurement.reset_injected_volume_tracking()
 
+    def start_or_resume_volume_tracking(self, context: tuple[int, int]) -> bool:
+        return self._measurement.start_or_resume_volume_tracking(context)
+
+    def suspend_volume_tracking(self) -> None:
+        self._measurement.suspend_volume_tracking()
+
+    def can_resume_volume_tracking(self, context: tuple[int, int]) -> bool:
+        return self._measurement.can_resume_volume_tracking(context)
+
     def request_safe_state(self) -> None:
         self._actuator.set_safe_state()
         self._last_output_percent = float(

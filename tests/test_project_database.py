@@ -103,6 +103,24 @@ def test_repeated_phase_names_are_separate_instances(tmp_path: Path) -> None:
     assert [row[1] for row in rows] == [1, 2]
 
 
+def test_checkpoint_then_same_stage_resume_keeps_one_phase(tmp_path: Path) -> None:
+    writer = ProjectMeasurementWriter(tmp_path)
+    path = writer.select_project(1, "Próba", stage_name="hidegvíz")
+    writer.write(record("hidegvíz", 0))
+
+    assert writer.checkpoint_current_phase() == path
+
+    writer.write(record("hidegvíz", 1))
+    writer.close()
+
+    phases = list_phases(path)
+    assert [(phase.sequence, phase.name) for phase in phases] == [(1, "hidegvíz")]
+    rows = query_measurements(
+        path, MeasurementQuery(columns=("id", "phase_id"))
+    ).rows
+    assert [row[1] for row in rows] == [1, 1]
+
+
 def test_writer_converts_hour_flow_to_minute_and_enqueue_is_fast(tmp_path: Path) -> None:
     path = tmp_path / "project.sqlite"
     initialize_project_database(
