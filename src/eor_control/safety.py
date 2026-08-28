@@ -160,9 +160,7 @@ class SafetyMonitor:
             )
         if require_jacket_pump and require_injection_pump:
             margin = snapshot.jacket_pump.pressure_bar - snapshot.injection_pump.pressure_bar
-            if margin < 0.0:
-                reasons.append("injection pressure exceeds jacket pressure")
-            elif (
+            if (
                 enforce_minimum_margin
                 and margin < self._limits.minimum_jacket_margin_bar
             ):

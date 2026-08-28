@@ -12810,17 +12810,12 @@ class DashboardWindow(QMainWindow):
                             for item in result.record.safety_reasons
                         )
                         else (
-                            "INJECTION_PRESSURE_ABOVE_JACKET"
-                            if "injection pressure exceeds jacket pressure"
-                            in result.record.safety_reasons
+                            "PUMP_TELEMETRY_STALE"
+                            if snapshot.quality is DataQuality.STALE
                             else (
-                                "PUMP_TELEMETRY_STALE"
-                                if snapshot.quality is DataQuality.STALE
-                                else (
-                                    "PUMP_TELEMETRY_INVALID"
-                                    if snapshot.quality is DataQuality.INVALID
-                                    else "SAFETY_INTERLOCK"
-                                )
+                                "PUMP_TELEMETRY_INVALID"
+                                if snapshot.quality is DataQuality.INVALID
+                                else "SAFETY_INTERLOCK"
                             )
                         )
                     )

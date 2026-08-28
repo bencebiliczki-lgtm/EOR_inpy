@@ -139,9 +139,10 @@ módosítja. A kalibrációs végpontokat ezzel együtt nem szabad megfordítani
 
 A konfigurált (alapértelmezetten 20 baros) köpeny–besajtolási különbség
 csak az indítási felfutás feltétele.
-Ettől független, folyamatos interlock, hogy a besajtolónyomás nem lehet magasabb
-a köpenynyomásnál; megsértése `INJECTION_PRESSURE_ABOVE_JACKET` hibakóddal
-reteszelt teljes safe-state-et kér.
+A mérési ciklusban az, hogy a besajtolónyomás magasabb a köpenynyomásnál, nem
+reteszelt hiba és nem kér safe-state-et. A mérés előtti ellenőrzés ezt a
+nyomáskülönbség részeként figyelmeztetésként jelzi; futás közben nem jelenít meg
+hibaüzenetet és nem állítja le a mérést.
 
 ## Kötelező tesztek
 

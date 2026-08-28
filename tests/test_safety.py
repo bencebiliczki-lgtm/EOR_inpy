@@ -77,13 +77,13 @@ def test_separate_pump_pressure_limits_are_applied_to_their_own_pumps() -> None:
     )
 
 
-def test_injection_pressure_must_never_exceed_jacket_pressure() -> None:
+def test_injection_pressure_above_jacket_is_not_a_latched_safety_fault() -> None:
     decision = monitor().evaluate(
         snapshot(99.9, 100.0), enforce_minimum_margin=False
     )
 
-    assert not decision.safe
-    assert decision.reasons == ("injection pressure exceeds jacket pressure",)
+    assert decision.safe
+    assert decision.reasons == ()
 
 
 def test_equal_pump_pressures_are_safe_when_startup_margin_is_not_enforced() -> None:

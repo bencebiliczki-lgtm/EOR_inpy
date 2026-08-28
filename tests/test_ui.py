@@ -4051,6 +4051,42 @@ def test_preflight_does_not_require_safe_voltage_or_pid_validation_flags(
     window.close()
 
 
+def test_preflight_reports_injection_pressure_above_jacket_as_warning(
+    tmp_path: Path,
+) -> None:
+    application()
+    window = build_simulated_dashboard(
+        tmp_path / "raw.csv",
+        tmp_path / "projects.sqlite3",
+    )
+    snapshot = MeasurementSnapshot(
+        recorded_at=datetime(2026, 8, 28, 10, 30, tzinfo=UTC),
+        monotonic_seconds=1.0,
+        jacket_pump=PumpStatus(90.0, 0.0, 250.0),
+        injection_pump=PumpStatus(100.0, 8.0, 240.0),
+        line_pressure_bar=100.0,
+        differential_pressure_bar=2.0,
+        valve_percent=0.0,
+        quality=DataQuality.GOOD,
+    )
+
+    report = window._build_preflight_report(
+        MeasurementRecord(snapshot, 0.0, "Teszt szakasz")
+    )
+
+    pressure_margin = report.for_key("pressure_margin")
+    safety = report.for_key("safety")
+    assert pressure_margin is not None
+    assert pressure_margin.status is PreflightStatus.WARNING
+    assert "Aktuális: -10.000 bar" in pressure_margin.detail
+    assert safety is not None
+    assert safety.status is PreflightStatus.PASSED
+    pressure_report = PreflightReport((pressure_margin, safety))
+    assert pressure_report.can_start
+    assert pressure_report.has_warnings
+    window.close()
+
+
 def test_measurement_fields_follow_runtime_editability(tmp_path: Path) -> None:
     application()
     project_path = tmp_path / "projects.sqlite3"
@@ -4611,12 +4647,6 @@ def test_dashboard_marks_warning_and_critical_alarms_on_graph(
     assert len(window._alarm_points) == 2
     assert "KRITIKUS" in str(window._alarm_points[-1]["data"])
     assert "nyomáshatár túllépve" in str(window._alarm_points[-1]["data"])
-    inverted_pressure_record = replace(
-        record,
-        safety_reasons=("injection pressure exceeds jacket pressure",),
-    )
-    window._handle_cycle(ControlCycleResult(inverted_pressure_record, command))
-    assert "INJECTION_PRESSURE_ABOVE_JACKET" in str(window._alarm_points[-1]["data"])
     line_limit_record = replace(
         record,
         safety_reasons=(

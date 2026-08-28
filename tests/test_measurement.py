@@ -186,6 +186,21 @@ def test_normal_measurement_does_not_enforce_startup_pressure_margin() -> None:
     assert not daq.safe_state_requested
 
 
+def test_injection_pressure_above_jacket_does_not_stop_measurement() -> None:
+    measurement_service, jacket, injection, daq, writer = service(
+        jacket_pressure=99.0,
+        injection_pressure=100.0,
+    )
+
+    record = measurement_service.sample_once(active_stage="water", valve_percent=25.0)
+
+    assert record.safety_reasons == ()
+    assert writer.records == [record]
+    assert not jacket.stop_requested
+    assert not injection.stop_requested
+    assert not daq.safe_state_requested
+
+
 def test_explicit_full_safe_state_still_stops_both_pumps() -> None:
     measurement_service, jacket, injection, daq, _ = service()
 
