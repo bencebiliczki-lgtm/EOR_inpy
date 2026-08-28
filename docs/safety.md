@@ -141,7 +141,8 @@ A konfigurált (alapértelmezetten 20 baros) köpeny–besajtolási különbség
 csak az indítási felfutás feltétele.
 A mérési ciklusban az, hogy a besajtolónyomás magasabb a köpenynyomásnál, nem
 reteszelt hiba és nem kér safe-state-et. A mérés előtti ellenőrzés ezt a
-nyomáskülönbség részeként figyelmeztetésként jelzi; futás közben nem jelenít meg
+nyomáskülönbség részeként figyelmeztetésként jelzi. Futás közben a dashboard
+nyomáskülönbség-kijelzője sárga figyelmeztető állapotot mutat, de nem jelenít meg
 hibaüzenetet és nem állítja le a mérést.
 
 ## Kötelező tesztek

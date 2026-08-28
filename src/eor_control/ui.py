@@ -8933,9 +8933,20 @@ class DashboardWindow(QMainWindow):
             else "Nincs hozzáadva"
         )
         margin = snapshot.jacket_pump.pressure_bar - snapshot.injection_pump.pressure_bar
-        self._pressure_margin_label.setText(format_dashboard_pressure(margin))
+        self._set_pressure_margin_display(margin)
+
+    def _set_pressure_margin_display(self, margin_bar: float) -> None:
+        warning = margin_bar < 0.0
+        self._pressure_margin_label.setText(format_dashboard_pressure(margin_bar))
         self._pressure_margin_label.setStyleSheet(
-            "background:transparent;font-size:20px;font-weight:700;color:#66788a"
+            "background:transparent;font-size:20px;font-weight:700;color:"
+            + ("#f57f17" if warning else "#66788a")
+        )
+        self._pressure_margin_label.setToolTip(
+            "FIGYELMEZTETÉS: a KÖP nyomása alacsonyabb a BES nyomásánál. "
+            "A mérés folytatódik; automatikus beavatkozás nem történik."
+            if warning
+            else ""
         )
 
     def _set_line_pressure_connection(
@@ -12692,10 +12703,7 @@ class DashboardWindow(QMainWindow):
             else format_dashboard_pressure(snapshot.differential_pressure_bar)
         )
         margin = snapshot.jacket_pump.pressure_bar - snapshot.injection_pump.pressure_bar
-        self._pressure_margin_label.setText(format_dashboard_pressure(margin))
-        self._pressure_margin_label.setStyleSheet(
-            "background:transparent;font-size:20px;font-weight:700;color:#66788a"
-        )
+        self._set_pressure_margin_display(margin)
         output = result.command.output_percent
         self._valve_label.setText(
             self._format_valve_output(

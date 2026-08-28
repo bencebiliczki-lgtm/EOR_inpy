@@ -3491,6 +3491,35 @@ def test_hardware_preparation_progress_refreshes_dashboard_values(
     window.close()
 
 
+def test_dashboard_marks_negative_pressure_margin_as_non_latching_warning(
+    tmp_path: Path,
+) -> None:
+    application()
+    window = build_simulated_dashboard(
+        tmp_path / "raw.csv",
+        tmp_path / "projects.sqlite3",
+    )
+    snapshot = MeasurementSnapshot(
+        recorded_at=datetime(2026, 8, 28, 10, 30, tzinfo=UTC),
+        monotonic_seconds=1.0,
+        jacket_pump=PumpStatus(90.0, 0.0, 250.0),
+        injection_pump=PumpStatus(100.0, 8.0, 240.0),
+        line_pressure_bar=100.0,
+        differential_pressure_bar=2.0,
+        valve_percent=0.0,
+        quality=DataQuality.GOOD,
+    )
+
+    window._apply_idle_hardware_record(MeasurementRecord(snapshot, 0.0, "Teszt"))
+
+    assert window._pressure_margin_label.text() == "-10 bar"
+    assert "#f57f17" in window._pressure_margin_label.styleSheet()
+    assert "FIGYELMEZTETÉS" in window._pressure_margin_label.toolTip()
+    assert window._active_alarm_text == "Nincs aktív riasztás"
+    assert window._devices.status.state is not ApplicationState.FAULT
+    window.close()
+
+
 def test_hardware_start_supports_manual_and_prepared_pump_state(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

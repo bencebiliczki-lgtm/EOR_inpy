@@ -1028,6 +1028,15 @@ def test_injection_run_requires_twenty_bar_jacket_margin() -> None:
     assert "RUN" not in injection.commands
 
 
+def test_jacket_run_is_allowed_below_injection_pressure() -> None:
+    control, jacket, _ = service(jacket_pressure=90.0, injection_pressure=100.0)
+    prepare(control, PumpRole.JACKET)
+
+    control.run(PumpRole.JACKET, PumpControlService.RUN_JACKET_CONFIRMATION)
+
+    assert jacket.commands[-1] == "RUN"
+
+
 def test_injection_run_at_exact_margin_is_allowed() -> None:
     control, _, injection = service()
     prepare(control, PumpRole.INJECTION)
