@@ -34,6 +34,15 @@ időpontokat átugorja, nem indít felzárkózó burstöt, és nem halmozza a po
 parancsqueue-ban. A worker snapshot mutatja a queue aktuális és maximális méretét,
 a tranzakciószámot, a deadline miss-eket, valamint az utolsó és maximális késést.
 
+## Vezérlési ciklus és UI
+
+A vezérlőszál minden ciklusban elmenti a nyers mérési rekordot, de az élő UI felé
+csak koaleszkált értesítést ad: amíg egy GUI-frissítés várakozik, az új eredmény
+felülírja az átadási pufferben lévőt. Így a lassabb diagramrajzolás nem tud
+korlátlan Qt-eseménysort építeni, és az operátor mindig a legutóbbi állapotot
+látja. Ez nem érinti a biztonsági felügyeletet vagy a nyers CSV-rögzítést: azok a
+vezérlőszálban, az UI-tól függetlenül futnak.
+
 ## Aszinkron diagnosztikai napló
 
 A pumpaworkerek a diagnosztikai eseményt csak egy memóriapufferbe és egy korlátos

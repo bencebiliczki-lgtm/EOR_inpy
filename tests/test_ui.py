@@ -141,6 +141,7 @@ from eor_control.ui import (  # noqa: E402
     PumpPreparationProgressDialog,
     PumpTelemetrySettingsDialog,
     ResizableDialog,
+    RuntimeBridge,
     SettingsHubDialog,
     SimulationSettingsPage,
     StageSettingsDialog,
@@ -247,6 +248,22 @@ def test_concurrent_hardware_activation_request_does_not_start_second_flow(
 def application() -> QApplication:
     instance = QApplication.instance()
     return instance if isinstance(instance, QApplication) else QApplication([])
+
+
+def test_runtime_bridge_coalesces_pending_control_cycles() -> None:
+    application()
+    bridge = RuntimeBridge()
+    delivered: list[object] = []
+    bridge.cycle_available.connect(lambda: delivered.append(bridge.take_latest_cycle()))
+    first = object()
+    latest = object()
+
+    worker = Thread(target=lambda: (bridge.publish_cycle(first), bridge.publish_cycle(latest)))
+    worker.start()
+    worker.join()
+    application().processEvents()
+
+    assert delivered == [latest]
 
 
 @pytest.mark.parametrize(

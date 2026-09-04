@@ -1387,7 +1387,15 @@ class ProjectSettingsDialog(ResizableDialog):
 
 
 class RuntimeBridge(QObject):
-    cycle_completed = Signal(object)
+    """Thread-safe, coalescing hand-off from the control loop to the GUI.
+
+    The control loop may finish a new cycle while the GUI is still rendering the
+    previous one. Keeping every cycle as a queued Qt event lets the GUI event
+    queue grow without a bound. The raw records are persisted by the control
+    loop; the live dashboard only needs the newest state.
+    """
+
+    cycle_available = Signal()
     fault_raised = Signal(str)
     preflight_completed = Signal(object)
     preflight_failed = Signal(str)
@@ -1405,6 +1413,29 @@ class RuntimeBridge(QObject):
     hardware_status_failed = Signal(object)
     hardware_activation_completed = Signal(object)
     hardware_activation_failed = Signal(object)
+
+    def __init__(self, parent: QObject | None = None) -> None:
+        super().__init__(parent)
+        self._cycle_lock = Lock()
+        self._latest_cycle: ControlCycleResult | None = None
+        self._cycle_notification_pending = False
+
+    def publish_cycle(self, result: ControlCycleResult) -> None:
+        """Publish a cycle without allowing stale GUI updates to accumulate."""
+        with self._cycle_lock:
+            self._latest_cycle = result
+            if self._cycle_notification_pending:
+                return
+            self._cycle_notification_pending = True
+        self.cycle_available.emit()
+
+    def take_latest_cycle(self) -> ControlCycleResult | None:
+        """Return the most recent result and permit one further notification."""
+        with self._cycle_lock:
+            result = self._latest_cycle
+            self._latest_cycle = None
+            self._cycle_notification_pending = False
+            return result
 
 
 @dataclass(frozen=True, slots=True)
@@ -6921,7 +6952,7 @@ class DashboardWindow(QMainWindow):
         self._last_plotted_pid_state: PidState | None = None
         self._alarm_points: list[dict[str, object]] = []
         self._runtime_bridge = RuntimeBridge(self)
-        self._runtime_bridge.cycle_completed.connect(self._handle_cycle)
+        self._runtime_bridge.cycle_available.connect(self._handle_latest_cycle)
         self._runtime_bridge.fault_raised.connect(self._handle_runtime_fault)
         self._runtime_bridge.preflight_completed.connect(self._measurement_preflight_completed)
         self._runtime_bridge.preflight_failed.connect(self._measurement_preflight_failed)
@@ -10466,7 +10497,7 @@ class DashboardWindow(QMainWindow):
             control_loop,
             control_interval_seconds=control_interval,
             watchdog_tolerance_seconds=watchdog_tolerance,
-            on_cycle=self._runtime_bridge.cycle_completed.emit,
+            on_cycle=self._runtime_bridge.publish_cycle,
             on_fault=self._runtime_bridge.fault_raised.emit,
         )
 
@@ -12481,6 +12512,12 @@ class DashboardWindow(QMainWindow):
         else:
             self._devices.emergency_stop()
             self._refresh_state()
+
+    def _handle_latest_cycle(self) -> None:
+        """Apply one coalesced control-loop update in the GUI thread."""
+        result = self._runtime_bridge.take_latest_cycle()
+        if result is not None:
+            self._handle_cycle(result)
 
     def _handle_cycle(self, result: object) -> None:
         if self._shutdown_started:
