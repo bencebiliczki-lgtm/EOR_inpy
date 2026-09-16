@@ -78,6 +78,12 @@ STRUCTURED_EVENT_FIELDS = (
     "action_result",
 )
 
+# The on-screen developer log is diagnostic convenience data, not the durable
+# audit trail.  Keep its backing buffer bounded; all accepted events are still
+# written to the configured HTML log files by the writer queue.
+MEMORY_EVENT_CAPACITY = 100
+HTML_EVENT_CAPACITY = 1000
+
 
 @dataclass(frozen=True, slots=True)
 class LogRetentionSettings:
@@ -161,7 +167,7 @@ class DiagnosticLogger:
         path: Path,
         *,
         hardware_path: Path | None = None,
-        capacity: int = 5000,
+        capacity: int = MEMORY_EVENT_CAPACITY,
         write_queue_capacity: int = 4096,
         batch_size: int = 256,
         batch_interval_seconds: float = 0.2,
@@ -173,7 +179,16 @@ class DiagnosticLogger:
             raise ValueError("diagnostic writer timings and batch size must be positive")
         self._path = path
         self._hardware_path = hardware_path or path
+        # Each application start owns a fresh diagnostic session.  Do not
+        # append a later run to the previous run's active HTML files.
+        for session_path in {self._path, self._hardware_path}:
+            if session_path.exists():
+                session_path.unlink()
         self._events: deque[DiagnosticEvent] = deque(maxlen=capacity)
+        self._file_events: dict[Path, deque[DiagnosticEvent]] = {
+            session_path: deque(maxlen=HTML_EVENT_CAPACITY)
+            for session_path in {self._path, self._hardware_path}
+        }
         self._enabled = False
         self._categories = set(DiagnosticCategory)
         self._sequence = 0
@@ -660,14 +675,19 @@ class DiagnosticLogger:
                 else self._path
             )
             grouped.setdefault(path, []).append(event)
-        suffix = self._HTML_SUFFIX.encode("utf-8")
         with self._io_lock:
             for path, path_events in grouped.items():
+                retained_events = self._file_events[path]
+                retained_events.extend(path_events)
                 handle = self._log_handle(path, path_events[-1])
-                handle.seek(-len(suffix), 2)
-                for event in path_events:
-                    handle.write(self._html_row(event).encode("utf-8"))
-                handle.write(suffix)
+                handle.seek(0)
+                handle.write(
+                    (
+                        self._html_prefix(self._log_title(path, path_events[-1]))
+                        + "".join(self._html_row(item) for item in retained_events)
+                        + self._HTML_SUFFIX
+                    ).encode("utf-8")
+                )
                 handle.truncate()
 
     def _log_handle(self, path: Path, event: DiagnosticEvent) -> BinaryIO:
@@ -681,15 +701,7 @@ class DiagnosticLogger:
             return handle
         path.parent.mkdir(parents=True, exist_ok=True)
         self._rotate_if_required(path, event.recorded_at)
-        title = (
-            "EOR diagnosztikai napló"
-            if self._hardware_path == self._path
-            else (
-                "EOR hardverkommunikációs napló"
-                if event.category in self.HARDWARE_CATEGORIES
-                else "EOR alkalmazásnapló"
-            )
-        )
+        title = self._log_title(path, event)
         self._ensure_html_document(path, title)
         handle = path.open("r+b")
         self._open_files[path] = handle
@@ -723,24 +735,30 @@ class DiagnosticLogger:
         )
         path.parent.mkdir(parents=True, exist_ok=True)
         self._rotate_if_required(path, event.recorded_at)
-        title = (
-            "EOR diagnosztikai napló"
-            if self._hardware_path == self._path
-            else (
-                "EOR hardverkommunikációs napló"
-                if event.category in self.HARDWARE_CATEGORIES
-                else "EOR alkalmazásnapló"
-            )
-        )
+        title = self._log_title(path, event)
         self._ensure_html_document(path, title)
-        row = self._html_row(event).encode("utf-8")
-        suffix = self._HTML_SUFFIX.encode("utf-8")
+        retained_events = self._file_events[path]
+        retained_events.append(event)
         with path.open("r+b") as file:
-            file.seek(-len(suffix), 2)
-            file.write(row)
-            file.write(suffix)
+            file.seek(0)
+            file.write(
+                (
+                    self._html_prefix(title)
+                    + "".join(self._html_row(item) for item in retained_events)
+                    + self._HTML_SUFFIX
+                ).encode("utf-8")
+            )
             file.truncate()
             file.flush()
+
+    def _log_title(self, path: Path, event: DiagnosticEvent) -> str:
+        if self._hardware_path == self._path:
+            return "EOR diagnosztikai napló"
+        return (
+            "EOR hardverkommunikációs napló"
+            if path == self._hardware_path
+            else "EOR alkalmazásnapló"
+        )
 
     def _rotate_if_required(self, path: Path, recorded_at: datetime) -> None:
         if not self._rotation_required(path, recorded_at):

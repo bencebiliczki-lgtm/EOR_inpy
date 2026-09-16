@@ -77,11 +77,13 @@ A mintavételi gyakoriság 1 másodperc és 1 óra között konfigurálható. A 
   `ml/min` átváltást alkalmazni.
 - Az adatrögzítés állapota mutassa az aktív fájlt, méretet, utolsó rögzítési ciklust
   és a NAS-szinkron várólistáját.
-- Az élő nyomásdiagram a teljes aktuális mérés köpeny-, besajtolási, vonali és
-  differenciálnyomását jelenítse meg; az adatokat ne vágja gördülő időablakra.
-- A nyomás- és térfogatáram-diagram kézi nagyításakor vagy mozgatásakor az
-  automatikus követés álljon le, hogy új mérési pont érkezése ne mozdítsa el a
-  vizsgált korábbi tartományt. Külön kapcsoló állítsa vissza az élő követést.
+- Az élő nyomás- és térfogatáram-diagram mindig csak az aktuális mérés utolsó
+  10 percét jelenítse meg. A korábbi és teljes mérési adatsor a „Teljes mérés”
+  fülön, a tartósan rögzített nyers adatokból legyen elérhető.
+- A jelmagyarázatban kiválasztott élő görbék és a „Teljes mérés” fülön
+  kiválasztott adatsorok láthatósága maradjon meg a mérés megállítása,
+  újraindítása és az alkalmazás újraindítása után is. A fejlesztői mód
+  ki- és bekapcsolása őrizze meg a PID-görbék egyéni kiválasztását.
 - A besajtolási térfogatáram külön, `ml/h` egységű élő diagramja.
 - A vonali nyomás NI-mintacsomagja ugyanazon a validálás → medián → tüskeszűrés →
   EMA → kalibráció → minőség láncon jusson minden fogyasztóhoz. Legyen elérhető az
@@ -453,3 +455,23 @@ Mérésindítási konfiguráció
 - Az élő diagram PID-diagnosztikai görbéi és jelmagyarázat-bejegyzései kizárólag
   Developer módban jelenjenek meg. Külön görbekapcsoló sor ne foglaljon helyet a
   normál dashboardon.
+
+## Élő megjelenítés gyengébb gépen
+
+- A vezérlés és a biztonsági felügyelet külön szálon, változatlan ciklusidővel fut.
+  A normál dashboard 500 ms-onként (2 Hz) veszi át a legfrissebb állapotot;
+  a biztonsági hibajelzés soron kívül érkezik, normál ciklus nem írhatja felül.
+- Az élő görbék legfeljebb 10 percet és 1500 mintát tartanak előre foglalt,
+  körkörös NumPy-pufferekben. Csak a kiválasztott görbék kapnak setData hívást;
+  a történeti fül megnyitásakor az élő rajzolás szünetel.
+- Megjelenítés → Takarékos megjelenítés: 1 Hz, kezdetben rejtett görbék,
+  legfeljebb 300 pont görbénként, animáció nélkül. A kívánt görbék és
+  riasztási jelölők az Élő görbék és jelölők almenüből visszakapcsolhatók.
+  A PID-görbék és PID-jelölők fejlesztői módban érhetők el.
+  Kilépéskor a normál mód mentett görbeválasztása visszaáll.
+- A megjelenítés ritkítása nem módosítja a nyers mérés rögzítési ütemét vagy
+  tartalmát. A teljes mérés külön történeti nézetben, fülváltásra vagy az
+  Adatok újratöltése gombra töltődik be, lapozott modellalapú táblázattal.
+- A változatlan státuszszövegek és stílusok nem kerülnek újra Qt-be.
+  A NAS-státusz memóriában tartott darabszámot használ; a háttérmentés,
+  szinkronizálás és kötegelt HTML-naplózás ütemezése változatlan.

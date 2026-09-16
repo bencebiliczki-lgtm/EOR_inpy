@@ -16,6 +16,7 @@ from time import monotonic
 from typing import cast
 from uuid import uuid4
 
+import numpy as np
 import pyqtgraph as pg  # type: ignore[import-untyped]
 from PySide6.QtCore import (
     QAbstractTableModel,
@@ -49,11 +50,11 @@ from PySide6.QtWidgets import (
     QFileDialog,
     QFileSystemModel,
     QFormLayout,
+    QGraphicsObject,
     QGridLayout,
     QGroupBox,
     QHBoxLayout,
     QInputDialog,
-    QLabel,
     QLineEdit,
     QListWidget,
     QListWidgetItem,
@@ -76,6 +77,9 @@ from PySide6.QtWidgets import (
     QTreeView,
     QVBoxLayout,
     QWidget,
+)
+from PySide6.QtWidgets import (
+    QLabel as QtLabel,
 )
 
 from eor_control import __version__
@@ -156,6 +160,7 @@ from eor_control.hardware import (
     discover_hardware,
 )
 from eor_control.isco import IscoSerialConfig, open_isco_pump
+from eor_control.live_plot import PlotSeries
 from eor_control.measurement import MeasurementChannels, MeasurementService
 from eor_control.ni import AnalogValveActuator, NidaqmxBackend, NidaqmxDataAcquisition
 from eor_control.preflight import (
@@ -473,6 +478,23 @@ QSplitter::handle:hover { background: #2878b5; }
 """
 
 WINDOWS_APP_USER_MODEL_ID = "AFKI.EOR.Control"
+
+
+class QLabel(QtLabel):
+    """Avoid redundant Qt text updates throughout the dashboard."""
+
+    def setText(self, text: str) -> None:
+        if self.text() != text:
+            super().setText(text)
+
+    def setStyleSheet(self, styleSheet: str) -> None:
+        if self.styleSheet() != styleSheet:
+            super().setStyleSheet(styleSheet)
+
+
+LIVE_PLOT_WINDOW_SECONDS = 10 * 60
+LIVE_PLOT_MAX_POINTS = 1500
+ECONOMY_PLOT_MAX_POINTS = 300
 
 
 def configure_windows_application_identity() -> None:
@@ -1396,6 +1418,7 @@ class RuntimeBridge(QObject):
     """
 
     cycle_available = Signal()
+    safety_cycle_available = Signal()
     fault_raised = Signal(str)
     preflight_completed = Signal(object)
     preflight_failed = Signal(str)
@@ -1423,11 +1446,19 @@ class RuntimeBridge(QObject):
     def publish_cycle(self, result: ControlCycleResult) -> None:
         """Publish a cycle without allowing stale GUI updates to accumulate."""
         with self._cycle_lock:
-            self._latest_cycle = result
-            if self._cycle_notification_pending:
+            # A normal update must never overwrite an unconsumed safety trip.
+            if (
+                isinstance(self._latest_cycle, ControlCycleResult)
+                and self._latest_cycle.record.safety_reasons
+            ):
                 return
+            self._latest_cycle = result
+            notify = not self._cycle_notification_pending
             self._cycle_notification_pending = True
-        self.cycle_available.emit()
+        if isinstance(result, ControlCycleResult) and result.record.safety_reasons:
+            self.safety_cycle_available.emit()
+        if notify:
+            self.cycle_available.emit()
 
     def take_latest_cycle(self) -> ControlCycleResult | None:
         """Return the most recent result and permit one further notification."""
@@ -4872,6 +4903,7 @@ class PumpCommandQueueDialog(ResizableDialog):
 
 
 class DeveloperViewDialog(ResizableDialog):
+    MAXIMUM_EVENT_ROWS = 100
     APPLICATION_ENDPOINT = "EOR vezérlőalkalmazás"
     ENDPOINT_LABELS = {
         DiagnosticCategory.SYSTEM: "EOR alkalmazásrendszer",
@@ -5060,6 +5092,8 @@ class DeveloperViewDialog(ResizableDialog):
                     f"Tartalom: {event.message}"
                 )
                 self._table.setItem(row, column, item)
+            while self._table.rowCount() > self.MAXIMUM_EVENT_ROWS:
+                self._table.removeRow(0)
         state = "BE" if self._logger.enabled else "KI"
         self._status.setText(f"Naplózás: {state} | sorok: {self._table.rowCount()}")
         self._preparation_button.setEnabled(
@@ -5561,8 +5595,11 @@ class MeasurementHistoryView(QWidget):
         source_path: Path | Iterable[Path] = (),
         project_name: str = "",
         parent: QWidget | None = None,
+        *,
+        settings: QSettings | None = None,
     ) -> None:
         super().__init__(parent)
+        self._display_settings = settings
         self._source_paths = (source_path,) if isinstance(source_path, Path) else tuple(source_path)
         self._project_name = project_name
         self.setObjectName("measurement_history_view")
@@ -5590,8 +5627,11 @@ class MeasurementHistoryView(QWidget):
         self._checks: dict[str, QCheckBox] = {}
         for index, (key, label, unit, _color) in enumerate(self.SERIES):
             checkbox = QCheckBox(f"{label} [{unit}]")
-            checkbox.setChecked(index < 4)
-            checkbox.toggled.connect(self._refresh_plot)
+            checkbox.setChecked(
+                bool(settings.value(f"plots/history/{key}", index < 4, type=bool))
+                if settings is not None else index < 4
+            )
+            checkbox.toggled.connect(self._series_selection_changed)
             self._checks[key] = checkbox
             row, column = divmod(index, 4)
             controls.addWidget(checkbox, row, column)
@@ -5702,6 +5742,13 @@ class MeasurementHistoryView(QWidget):
         self._filtered_row_indices: tuple[int, ...] = ()
         self._table_page_index = 0
         self._load()
+
+    def _series_selection_changed(self, *_args: object) -> None:
+        if self._display_settings is not None:
+            for key, checkbox in self._checks.items():
+                self._display_settings.setValue(f"plots/history/{key}", checkbox.isChecked())
+            self._display_settings.sync()
+        self._refresh_plot()
 
     def _toggle_settings(self, expanded: bool) -> None:
         self._settings_panel.setVisible(expanded)
@@ -6717,6 +6764,9 @@ class SimulationSettingsPage(QWidget):
         self.device.addItem("NI differenciálnyomás", "ni_differential")
         self.device.addItem("Szelep", "valve")
         self.fault = QComboBox()
+        # A global QComboBox theme can override the QWidget minimum height.
+        self.device.setStyleSheet("min-height:38px")
+        self.fault.setStyleSheet("min-height:38px")
         self.device.setMinimumHeight(38)
         self.fault.setMinimumHeight(38)
         self.device.currentIndexChanged.connect(self._refresh_faults)
@@ -6933,26 +6983,33 @@ class DashboardWindow(QMainWindow):
             self._diagnostics.cleanup_logs_async()
         self._restore_nas_settings()
         self.setWindowIcon(application_icon())
-        # Keep the complete current run available for live inspection. The raw
-        # measurement remains persisted separately; pyqtgraph downsamples only
-        # the rendered representation when many points are visible.
-        self._times: deque[float] = deque()
-        self._jacket_pressures: deque[float] = deque()
-        self._injection_pressures: deque[float] = deque()
-        self._injection_flows: deque[float] = deque()
-        self._line_pressures: deque[float] = deque()
-        self._differential_pressures: deque[float] = deque()
-        self._pid_raw_pressures: deque[float] = deque()
-        self._pid_filtered_pressures: deque[float] = deque()
-        self._pid_setpoints: deque[float] = deque()
-        self._pid_valve_outputs: deque[float] = deque()
+        # The live dashboard is bounded; the complete raw run is persisted and
+        # remains available on the measurement-history tab.
+        self._times = PlotSeries(LIVE_PLOT_MAX_POINTS)
+        self._jacket_pressures = PlotSeries(LIVE_PLOT_MAX_POINTS)
+        self._injection_pressures = PlotSeries(LIVE_PLOT_MAX_POINTS)
+        self._injection_flows = PlotSeries(LIVE_PLOT_MAX_POINTS)
+        self._line_pressures = PlotSeries(LIVE_PLOT_MAX_POINTS)
+        self._differential_pressures = PlotSeries(LIVE_PLOT_MAX_POINTS)
+        self._pid_raw_pressures = PlotSeries(LIVE_PLOT_MAX_POINTS)
+        self._pid_filtered_pressures = PlotSeries(LIVE_PLOT_MAX_POINTS)
+        self._pid_setpoints = PlotSeries(LIVE_PLOT_MAX_POINTS)
+        self._pid_valve_outputs = PlotSeries(LIVE_PLOT_MAX_POINTS)
+        self._elapsed_plot_times = np.empty(LIVE_PLOT_MAX_POINTS, dtype=np.float64)
+        self._economy_display = bool(
+            self._user_settings.value("display/economy", False, type=bool)
+        )
         self._pid_event_points: list[dict[str, object]] = []
         self._last_plotted_pid_sample_key: tuple[PressureSource, int] | None = None
         self._last_plotted_pid_source: PressureSource | None = None
         self._last_plotted_pid_state: PidState | None = None
         self._alarm_points: list[dict[str, object]] = []
+        self._rendered_marker_keys: dict[str, tuple[int, int, int, int]] = {}
         self._runtime_bridge = RuntimeBridge(self)
-        self._runtime_bridge.cycle_available.connect(self._handle_latest_cycle)
+        self._runtime_bridge.safety_cycle_available.connect(self._handle_latest_cycle)
+        self._display_timer = QTimer(self)
+        self._display_timer.setInterval(1000 if self._economy_display else 500)
+        self._display_timer.timeout.connect(self._handle_latest_cycle)
         self._runtime_bridge.fault_raised.connect(self._handle_runtime_fault)
         self._runtime_bridge.preflight_completed.connect(self._measurement_preflight_completed)
         self._runtime_bridge.preflight_failed.connect(self._measurement_preflight_failed)
@@ -6994,6 +7051,8 @@ class DashboardWindow(QMainWindow):
         self._hardware_status_timer.timeout.connect(self._refresh_active_hardware_status)
         self._hardware_status_timer.start()
         self._build_menu()
+        if self._economy_display:
+            self._apply_economy_display(True)
         self._build_tray_menu()
         if self._tray_available:
             self._tray_icon.show()
@@ -7013,6 +7072,7 @@ class DashboardWindow(QMainWindow):
         if self._run_mode is RunMode.SIMULATION and self._pump_control is None:
             self._pump_control = self._make_simulation_pump_control()
         self._refresh_state()
+        self._display_timer.start()
 
     def _build_tray_menu(self) -> None:
         self._tray_menu = QMenu(self)
@@ -7734,7 +7794,7 @@ class DashboardWindow(QMainWindow):
         self._plot.setLabel("bottom", "Mérés kezdete óta eltelt idő", units="s")
         self._plot.setLimits(xMin=0.0)
         self._plot.showGrid(x=True, y=True, alpha=0.22)
-        self._plot.setMouseEnabled(x=True, y=True)
+        self._plot.setMouseEnabled(x=False, y=True)
         self._plot.addLegend()
         self._jacket_curve = self._plot.plot(pen="#1565c0", name="Köpeny [bar]")
         self._injection_curve = self._plot.plot(
@@ -7795,7 +7855,7 @@ class DashboardWindow(QMainWindow):
         self._flow_plot.setLabel("bottom", "Mérés kezdete óta eltelt idő", units="s")
         self._flow_plot.setLimits(xMin=0.0)
         self._flow_plot.showGrid(x=True, y=True, alpha=0.22)
-        self._flow_plot.setMouseEnabled(x=True, y=True)
+        self._flow_plot.setMouseEnabled(x=False, y=True)
         self._flow_curve = self._flow_plot.plot(
             pen=pg.mkPen("#8e24aa", width=2),
             name="Besajtolási térfogatáram [mL/h]",
@@ -7813,21 +7873,6 @@ class DashboardWindow(QMainWindow):
         ):
             curve.setDownsampling(auto=True, method="peak")
             curve.setClipToView(True)
-        self._follow_live_plot_button = QPushButton("Legfrissebb adatok követése")
-        self._follow_live_plot_button.setObjectName("follow_live_measurement_plot")
-        self._follow_live_plot_button.setCheckable(True)
-        self._follow_live_plot_button.setChecked(True)
-        self._follow_live_plot_button.setToolTip(
-            "Bekapcsolva a diagram a teljes aktuális mérést mutatja az új pontig. "
-            "Kézi nagyítás vagy mozgatás kikapcsolja, így a nézet nem ugrik el."
-        )
-        self._follow_live_plot_button.toggled.connect(self._live_plot_follow_toggled)
-        self._plot.getViewBox().sigRangeChangedManually.connect(
-            self._disable_live_plot_follow
-        )
-        self._flow_plot.getViewBox().sigRangeChangedManually.connect(
-            self._disable_live_plot_follow
-        )
         chart_splitter = QSplitter(Qt.Orientation.Vertical)
         chart_splitter.setObjectName("live_chart_splitter")
         chart_splitter.setChildrenCollapsible(False)
@@ -7843,11 +7888,29 @@ class DashboardWindow(QMainWindow):
         )
         live_measurement_layout = QVBoxLayout(live_measurement_page)
         live_measurement_layout.setContentsMargins(0, 0, 0, 0)
-        live_measurement_layout.addWidget(
-            self._follow_live_plot_button, alignment=Qt.AlignmentFlag.AlignRight
-        )
         live_measurement_layout.addWidget(chart_splitter)
-        self._history_view = MeasurementHistoryView(parent=self)
+        self._live_plot_items: dict[str, QGraphicsObject] = {
+            "jacket_pressure": self._jacket_curve,
+            "injection_pressure": self._injection_curve,
+            "line_pressure": self._line_curve,
+            "differential_pressure": self._differential_curve,
+            "injection_flow": self._flow_curve,
+            "pid_raw": self._pid_raw_curve,
+            "pid_filtered": self._pid_filtered_curve,
+            "pid_setpoint": self._pid_setpoint_curve,
+            "pid_valve": self._pid_valve_curve,
+            "pid_events": self._pid_event_scatter,
+            "alarms": self._alarm_scatter,
+        }
+        self._live_plot_selection = {
+            key: bool(self._user_settings.value(f"plots/live/{key}", True, type=bool))
+            for key in self._live_plot_items
+        }
+        for key, item in self._live_plot_items.items():
+            item.setVisible(self._live_plot_selection[key])
+        self._plot.plotItem.legend.sigSampleClicked.connect(self._save_live_plot_selection)
+        self._sync_pid_diagnostic_plot_visibility()
+        self._history_view = MeasurementHistoryView(parent=self, settings=self._user_settings)
         self._measurement_tabs = QTabWidget()
         self._measurement_tabs.setObjectName("dashboard_measurement_tabs")
         self._measurement_tabs.setMinimumWidth(0)
@@ -7859,10 +7922,31 @@ class DashboardWindow(QMainWindow):
         self._measurement_tabs.currentChanged.connect(self._measurement_tab_changed)
         return self._measurement_tabs
 
+    def _save_live_plot_selection(self, clicked_item: object) -> None:
+        for key, item in self._live_plot_items.items():
+            if item is clicked_item:
+                self._live_plot_selection[key] = item.isVisible()
+                if not self._economy_display:
+                    self._user_settings.setValue(f"plots/live/{key}", item.isVisible())
+                if hasattr(self, "_curve_actions"):
+                    action = self._curve_actions[key]
+                    action.blockSignals(True)
+                    action.setChecked(item.isVisible())
+                    action.blockSignals(False)
+                self._render_live_curves()
+                break
+
     def _sync_pid_diagnostic_plot_visibility(self) -> None:
         visible = self._developer_mode
         for item, _label in self._pid_diagnostic_legend_entries:
-            item.setVisible(visible)
+            key = next(key for key, candidate in self._live_plot_items.items() if candidate is item)
+            item.setVisible(visible and self._live_plot_selection[key])
+            if hasattr(self, "_curve_actions"):
+                action = self._curve_actions[key]
+                action.setEnabled(visible)
+                action.blockSignals(True)
+                action.setChecked(self._live_plot_selection[key])
+                action.blockSignals(False)
         legend = self._plot.plotItem.legend
         if legend is None or visible == self._pid_diagnostic_legend_visible:
             return
@@ -8143,6 +8227,35 @@ class DashboardWindow(QMainWindow):
         project_menu.addAction(data_management)
 
         display_menu = self.menuBar().addMenu("Megjelenítés")
+        self._economy_action = QAction("Takarékos megjelenítés", self)
+        self._economy_action.setCheckable(True)
+        self._economy_action.setChecked(self._economy_display)
+        self._economy_action.toggled.connect(self._apply_economy_display)
+        display_menu.addAction(self._economy_action)
+        curves_menu = display_menu.addMenu("Élő görbék és jelölők")
+        self._curve_actions: dict[str, QAction] = {}
+        labels = {
+            "jacket_pressure": "Köpennyomás",
+            "injection_pressure": "Besajtolási nyomás",
+            "line_pressure": "Vonali nyomás",
+            "differential_pressure": "Nyomáskülönbség",
+            "injection_flow": "Besajtolási ütem",
+            "pid_raw": "PID nyers",
+            "pid_filtered": "PID szűrt",
+            "pid_setpoint": "PID célérték",
+            "pid_valve": "PID szelepállás",
+            "pid_events": "PID-jelölők",
+            "alarms": "Riasztási jelölők",
+        }
+        for key in self._live_plot_items:
+            action = QAction(labels[key], self)
+            action.setCheckable(True)
+            action.setChecked(self._live_plot_selection[key])
+            action.toggled.connect(
+                lambda checked, key=key: self._set_live_curve_visible(key, checked)
+            )
+            curves_menu.addAction(action)
+            self._curve_actions[key] = action
         overview = QAction("Mérési áttekintés…", self)
         overview.setShortcut("Ctrl+Shift+O")
         overview.triggered.connect(self._open_measurement_overview)
@@ -8694,7 +8807,9 @@ class DashboardWindow(QMainWindow):
     def _open_measurement_history(self) -> None:
         if not self._refresh_measurement_history():
             return
+        self._measurement_tabs.blockSignals(True)
         self._measurement_tabs.setCurrentWidget(self._history_view)
+        self._measurement_tabs.blockSignals(False)
 
     def _refresh_measurement_history(self) -> bool:
         source_path = self._current_project_file()
@@ -8708,20 +8823,126 @@ class DashboardWindow(QMainWindow):
     def _measurement_tab_changed(self, index: int) -> None:
         if self._measurement_tabs.widget(index) is self._history_view:
             self._refresh_measurement_history()
+        else:
+            self._render_live_curves()
 
-    def _disable_live_plot_follow(self, *_args: object) -> None:
-        self._follow_live_plot_button.setChecked(False)
-
-    def _live_plot_follow_toggled(self, enabled: bool) -> None:
-        if enabled:
-            self._show_complete_live_plot_range()
-
-    def _show_complete_live_plot_range(self) -> None:
+    def _show_live_plot_window(self) -> None:
         if self._measurement_time_origin is None or not self._times:
             return
         latest = max(1.0, self._times[-1] - self._measurement_time_origin)
-        self._plot.setXRange(0.0, latest, padding=0.0)
-        self._flow_plot.setXRange(0.0, latest, padding=0.0)
+        earliest = max(0.0, latest - LIVE_PLOT_WINDOW_SECONDS)
+        for plot in (self._plot, self._flow_plot):
+            plot.setLimits(xMin=earliest, xMax=latest)
+            plot.setXRange(earliest, latest, padding=0.0)
+
+    def _set_live_curve_visible(self, key: str, checked: bool) -> None:
+        self._live_plot_selection[key] = checked
+        self._live_plot_items[key].setVisible(checked)
+        self._sync_pid_diagnostic_plot_visibility()
+        if not self._economy_display:
+            self._user_settings.setValue(f"plots/live/{key}", checked)
+        self._render_live_curves()
+
+    def _apply_economy_display(self, enabled: bool) -> None:
+        self._economy_display = enabled
+        self._user_settings.setValue("display/economy", enabled)
+        self._display_timer.setInterval(1000 if enabled else 500)
+        for key, item in self._live_plot_items.items():
+            selected = not enabled and bool(
+                self._user_settings.value(f"plots/live/{key}", True, type=bool)
+            )
+            self._live_plot_selection[key] = selected
+            item.setVisible(selected)
+            action = self._curve_actions[key]
+            action.blockSignals(True)
+            action.setChecked(selected)
+            action.blockSignals(False)
+        self._sync_pid_diagnostic_plot_visibility()
+        self._render_live_curves()
+
+    def _render_live_curves(self) -> None:
+        if self._measurement_time_origin is None or not self._times:
+            return
+        if self._measurement_tabs.currentIndex() != 0:
+            return
+        if not any(item.isVisible() for item in self._live_plot_items.values()):
+            return
+        limit = ECONOMY_PLOT_MAX_POINTS if self._economy_display else LIVE_PLOT_MAX_POINTS
+        stride = max(1, (len(self._times) + limit - 1) // limit)
+        # Reverse-stride alignment always includes the newest sample.
+        offset = (len(self._times) - 1) % stride
+        times = self._elapsed_plot_times[:len(self._times)]
+        np.subtract(self._times.view(), self._measurement_time_origin, out=times)
+        for curve, values in (
+            (self._jacket_curve, self._jacket_pressures),
+            (self._injection_curve, self._injection_pressures),
+            (self._line_curve, self._line_pressures),
+            (self._differential_curve, self._differential_pressures),
+            (self._flow_curve, self._injection_flows),
+            (self._pid_raw_curve, self._pid_raw_pressures),
+            (self._pid_filtered_curve, self._pid_filtered_pressures),
+            (self._pid_setpoint_curve, self._pid_setpoints),
+            (self._pid_valve_curve, self._pid_valve_outputs),
+        ):
+            if curve.isVisible():
+                curve.setData(times[offset::stride], values.view()[offset::stride])
+        self._render_live_markers()
+        if any(item.isVisible() for item in self._live_plot_items.values()):
+            self._show_live_plot_window()
+
+    def _render_live_markers(self) -> None:
+        if self._measurement_tabs.currentIndex() != 0:
+            return
+        limit = ECONOMY_PLOT_MAX_POINTS if self._economy_display else LIVE_PLOT_MAX_POINTS
+        for name, scatter, points in (
+            ("pid", self._pid_event_scatter, self._pid_event_points),
+            ("alarms", self._alarm_scatter, self._alarm_points),
+        ):
+            if not scatter.isVisible():
+                continue
+            key = (
+                len(points), id(points[0]) if points else 0,
+                id(points[-1]) if points else 0, limit,
+            )
+            if self._rendered_marker_keys.get(name) != key:
+                scatter.setData(points[-limit:])
+                self._rendered_marker_keys[name] = key
+
+    def _trim_live_plot_data(self) -> None:
+        """Retain only samples and markers in the rolling live-plot window."""
+        if not self._times:
+            return
+        earliest_monotonic = self._times[-1] - LIVE_PLOT_WINDOW_SECONDS
+        series = (
+            self._times,
+            self._jacket_pressures,
+            self._injection_pressures,
+            self._injection_flows,
+            self._line_pressures,
+            self._differential_pressures,
+            self._pid_raw_pressures,
+            self._pid_filtered_pressures,
+            self._pid_setpoints,
+            self._pid_valve_outputs,
+        )
+        while self._times and self._times[0] < earliest_monotonic:
+            for values in series:
+                values.popleft()
+        if self._measurement_time_origin is None:
+            return
+        earliest_elapsed = earliest_monotonic - self._measurement_time_origin
+        self._pid_event_points = [
+            point
+            for point in self._pid_event_points
+            if cast(tuple[float, float], point["pos"])[0] >= earliest_elapsed
+        ]
+        self._alarm_points = [
+            point
+            for point in self._alarm_points
+            if cast(tuple[float, float], point["pos"])[0] >= earliest_elapsed
+        ]
+        self._pid_event_points = self._pid_event_points[-LIVE_PLOT_MAX_POINTS:]
+        self._alarm_points = self._alarm_points[-LIVE_PLOT_MAX_POINTS:]
 
     def _open_calibration_settings(self) -> None:
         self._open_settings_hub("calibration")
@@ -11806,13 +12027,13 @@ class DashboardWindow(QMainWindow):
         self._pid_setpoints.clear()
         self._pid_valve_outputs.clear()
         self._pid_event_points.clear()
+        self._rendered_marker_keys.clear()
         self._last_plotted_pid_sample_key = None
         self._last_plotted_pid_source = None
         self._last_plotted_pid_state = None
         self._pid_event_scatter.setData([])
         self._alarm_points.clear()
         self._alarm_scatter.setData([])
-        self._follow_live_plot_button.setChecked(True)
         self._runtime.start(settings)
         # RUNNING is the terminal state of startup: the acquisition/control
         # worker must be active before the public measurement state advances.
@@ -12454,9 +12675,9 @@ class DashboardWindow(QMainWindow):
         self._refresh_state()
 
     def _reset_measurement_dashboard(self) -> None:
+        self._runtime_bridge.take_latest_cycle()
         self._measurement_time_origin = None
         self._last_cycle_result = None
-        self._follow_live_plot_button.setChecked(True)
         self._times.clear()
         self._jacket_pressures.clear()
         self._injection_pressures.clear()
@@ -12468,6 +12689,7 @@ class DashboardWindow(QMainWindow):
         self._pid_setpoints.clear()
         self._pid_valve_outputs.clear()
         self._pid_event_points.clear()
+        self._rendered_marker_keys.clear()
         self._last_plotted_pid_sample_key = None
         self._last_plotted_pid_source = None
         self._last_plotted_pid_state = None
@@ -12486,8 +12708,9 @@ class DashboardWindow(QMainWindow):
             self._flow_curve,
         ):
             curve.setData([], [])
-        self._plot.setXRange(0.0, 1.0, padding=0.0)
-        self._flow_plot.setXRange(0.0, 1.0, padding=0.0)
+        for plot in (self._plot, self._flow_plot):
+            plot.setLimits(xMin=0.0, xMax=1.0)
+            plot.setXRange(0.0, 1.0, padding=0.0)
         self._jacket_label.setText("— bar")
         self._injection_label.setText("— bar")
         self._jacket_remaining_label.setText("Maradék folyadék: — ml")
@@ -12782,18 +13005,9 @@ class DashboardWindow(QMainWindow):
             if result.applied_output_percent is None
             else result.applied_output_percent
         )
-        elapsed_times = [value - self._measurement_time_origin for value in self._times]
-        self._jacket_curve.setData(elapsed_times, list(self._jacket_pressures))
-        self._injection_curve.setData(elapsed_times, list(self._injection_pressures))
-        self._line_curve.setData(elapsed_times, list(self._line_pressures))
-        self._differential_curve.setData(elapsed_times, list(self._differential_pressures))
-        self._pid_raw_curve.setData(elapsed_times, list(self._pid_raw_pressures))
-        self._pid_filtered_curve.setData(
-            elapsed_times, list(self._pid_filtered_pressures)
-        )
-        self._pid_setpoint_curve.setData(elapsed_times, list(self._pid_setpoints))
-        self._pid_valve_curve.setData(elapsed_times, list(self._pid_valve_outputs))
-        if pid_pressure is not None:
+        self._trim_live_plot_data()
+        latest = snapshot.monotonic_seconds - self._measurement_time_origin
+        if pid_pressure is not None and self._pid_event_scatter.isVisible():
             sample_key = (pid_pressure.source, pid_pressure.sequence)
             new_sample = sample_key != self._last_plotted_pid_sample_key
             source_changed = pid_pressure.source is not self._last_plotted_pid_source
@@ -12813,7 +13027,7 @@ class DashboardWindow(QMainWindow):
                 )
                 self._pid_event_points.append(
                     {
-                        "pos": (elapsed_times[-1], event_value),
+                        "pos": (latest, event_value),
                         "brush": pg.mkBrush(event_color),
                         "data": (
                             f"{pid_state.value}; source={pid_pressure.source.value}; "
@@ -12826,14 +13040,10 @@ class DashboardWindow(QMainWindow):
                         ),
                     }
                 )
-                self._pid_event_scatter.setData(self._pid_event_points)
             self._last_plotted_pid_sample_key = sample_key
             self._last_plotted_pid_source = pid_pressure.source
             self._last_plotted_pid_state = pid_state
-        self._flow_curve.setData(elapsed_times, list(self._injection_flows))
-        latest = elapsed_times[-1]
-        if self._follow_live_plot_button.isChecked():
-            self._show_complete_live_plot_range()
+        self._render_live_curves()
         if result.record.safety_reasons:
             reason = "; ".join(result.record.safety_reasons)
             safety_rule = (
@@ -12958,9 +13168,8 @@ class DashboardWindow(QMainWindow):
                 "data": tooltip,
             }
         )
-        if len(self._alarm_points) > 500:
-            del self._alarm_points[:-500]
-        self._alarm_scatter.setData(self._alarm_points)
+        self._trim_live_plot_data()
+        self._render_live_markers()
         self._store_measurement_event(event)
 
     def _create_measurement_event(
@@ -13036,7 +13245,8 @@ class DashboardWindow(QMainWindow):
                 f"{event.event_id}: {error}",
                 level="ERROR",
             )
-        self._history_view.add_event(event)
+        # The historical view is a snapshot loaded on tab entry or explicit
+        # refresh. Live events are durable here, without rebuilding that view.
 
     def _add_current_event_marker(self, event: MeasurementEvent) -> None:
         y_value = next(
@@ -13060,7 +13270,8 @@ class DashboardWindow(QMainWindow):
                 "data": f"{event.event_id}\n{event.error_code}: {event.description}",
             }
         )
-        self._alarm_scatter.setData(self._alarm_points)
+        self._trim_live_plot_data()
+        self._render_live_markers()
 
     def _alarm_points_hovered(self, _item: object, points: list[object], event: object) -> None:
         if not points:
@@ -13667,6 +13878,7 @@ class DashboardWindow(QMainWindow):
 
     def closeEvent(self, event: QCloseEvent) -> None:
         self._shutdown_started = True
+        self._display_timer.stop()
         application_managed_connection = self._devices.status.state is not ApplicationState.IDLE
         errors: list[str] = []
 

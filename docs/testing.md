@@ -461,3 +461,18 @@ a leálláskor beragadt worker foglalásának megtartását, a letiltott eszköz
 kihagyását, az egymástól független eszközkapcsolati eredményt és a mentett
 hardverprofil dialógus nélküli visszatöltését. A tesztek nem nyithatnak valódi
 soros portot és nem írhatnak valódi NI kimenetre.
+
+## Takarékos megjelenítés
+
+A `test_display_performance.py` ellenőrzi a rejtett görbék rajzolásának
+kihagyását, a ciklusok összevonását, az 500/1000 ms-os kijelzési időzítőt,
+a 300 pontos takarékos rajzolást, a NumPy körpuffer átfordulását és a
+biztonsági hibajelzés elsőbbségét. A NAS-darabszám lekérése nem olvassa a
+SQLite-sort. A történeti mérést továbbra is fülváltás vagy kézi újratöltés
+olvassa be; a táblázat lapozott QAbstractTableModel-alapú.
+
+Célgépes ellenőrzés: szimulációban legalább 10 perces futás normál és
+takarékos módban, görbék ki/be kapcsolásával és történeti fülváltással.
+Rögzíteni kell a CPU- és memóriahasználatot, a UI válaszkészségét és a
+vezérlési watchdog eredményét. A fejlesztői tesztek nem helyettesítik ezt
+a Dell OptiPlex 780 gépen végzett teljesítménymérést.

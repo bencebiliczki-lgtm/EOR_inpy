@@ -161,6 +161,15 @@ from eor_control.ui import (  # noqa: E402
 )
 
 
+@pytest.fixture(autouse=True)
+def isolated_dashboard_settings(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Dashboard tests must neither read nor overwrite the operator's settings."""
+    monkeypatch.setattr(
+        "eor_control.ui.portable_user_settings",
+        lambda: QSettings(str(tmp_path / "dashboard.ini"), QSettings.Format.IniFormat),
+    )
+
+
 def test_hardware_activation_only_records_connected_pumps() -> None:
     class RecordingPumpControl:
         def __init__(self) -> None:
@@ -1799,6 +1808,12 @@ def test_device_communication_exposes_preparation_and_exact_worker_queue(
     assert worker_table.item(0, 6).text() == "RUN"
     assert "qmax=0" in worker_table.item(0, 9).text()
     assert worker_table.item(0, 9).text().endswith("miss=2")
+
+    logger.configure(enabled=True, categories=DiagnosticCategory)
+    for index in range(101):
+        logger.emit(DiagnosticCategory.RUNTIME, "CYCLE", str(index))
+    communication._refresh()
+    assert communication._table.rowCount() == DeveloperViewDialog.MAXIMUM_EVENT_ROWS
 
     queue_dialog = PumpCommandQueueDialog(provider)
     table = queue_dialog.findChild(QTableWidget, "physical_pump_command_queue")
@@ -3746,7 +3761,7 @@ def test_pid_diagnostics_copy_contains_source_timing_quality_and_configuration(
         assert field in copied
     assert "Felügyeleti ciklus:" in window._pid_timing_label.text()
     assert "Forrás mintavételi/polling ideje:" in window._pid_timing_label.text()
-    assert len(window._pid_event_points) == 1
+    assert len(window._pid_event_points) == 0  # Hidden PID markers are not constructed.
     assert window._pid_valve_outputs[-1] == pytest.approx(25.0)
     assert not window._pid_valve_curve.isVisible()
     assert not window._pid_event_scatter.isVisible()
@@ -4710,7 +4725,47 @@ def test_dashboard_marks_warning_and_critical_alarms_on_graph(
     window.close()
 
 
-def test_live_plots_keep_complete_run_and_do_not_jump_during_history_inspection(
+def test_plot_selection_survives_dashboard_reset_and_application_restart(tmp_path: Path) -> None:
+    application()
+    settings_path = tmp_path / "display.ini"
+    window = build_simulated_dashboard(
+        tmp_path / "raw.csv", tmp_path / "projects.sqlite3",
+        settings=QSettings(str(settings_path), QSettings.Format.IniFormat),
+    )
+    window._set_developer_mode(True)
+    legend = window._plot.plotItem.legend
+    for curve in (window._jacket_curve, window._pid_raw_curve):
+        sample = next(sample for sample, _label in legend.items if sample.item is curve)
+        sample.mouseClickEvent(SimpleNamespace(
+            button=lambda: Qt.MouseButton.LeftButton, accept=lambda: None,
+        ))
+        assert not curve.isVisible()
+    window._history_view._checks["line_pressure_bar"].setChecked(False)
+    window._history_view._checks["valve_percent"].setChecked(True)
+    window._reset_measurement_dashboard()
+    window._refresh_state()
+    assert not window._jacket_curve.isVisible()
+    assert not window._pid_raw_curve.isVisible()
+    window._set_developer_mode(False)
+    window._set_developer_mode(True)
+    assert not window._pid_raw_curve.isVisible()
+    window.close()
+
+    restored = build_simulated_dashboard(
+        tmp_path / "raw.csv", tmp_path / "projects.sqlite3",
+        settings=QSettings(str(settings_path), QSettings.Format.IniFormat),
+    )
+    restored._set_developer_mode(True)
+    assert not restored._jacket_curve.isVisible()
+    assert not restored._pid_raw_curve.isVisible()
+    assert restored._injection_curve.isVisible()
+    assert restored._pid_filtered_curve.isVisible()
+    assert not restored._history_view._checks["line_pressure_bar"].isChecked()
+    assert restored._history_view._checks["valve_percent"].isChecked()
+    restored.close()
+
+
+def test_live_plots_show_only_the_latest_ten_minutes(
     tmp_path: Path,
 ) -> None:
     application()
@@ -4731,20 +4786,14 @@ def test_live_plots_keep_complete_run_and_do_not_jump_during_history_inspection(
     later = replace(snapshot, monotonic_seconds=730.0)
     window._handle_cycle(ControlCycleResult(MeasurementRecord(later, 1.0, "Teszt"), command))
 
-    assert list(window._times) == [10.0, 730.0]
-    assert window._plot.viewRange()[0] == pytest.approx([0.0, 720.0])
-    window._plot.setXRange(100.0, 200.0, padding=0.0)
-    window._flow_plot.setXRange(100.0, 200.0, padding=0.0)
-    window._disable_live_plot_follow()
-    assert not window._follow_live_plot_button.isChecked()
+    assert list(window._times) == [730.0]
+    assert window._plot.viewRange()[0] == pytest.approx([120.0, 720.0])
+    assert window._flow_plot.viewRange()[0] == pytest.approx([120.0, 720.0])
 
     newest = replace(snapshot, monotonic_seconds=910.0)
     window._handle_cycle(ControlCycleResult(MeasurementRecord(newest, 1.0, "Teszt"), command))
 
-    assert window._plot.viewRange()[0] == pytest.approx([100.0, 200.0])
-    assert window._flow_plot.viewRange()[0] == pytest.approx([100.0, 200.0])
-    window._follow_live_plot_button.click()
-    assert window._follow_live_plot_button.isChecked()
-    assert window._plot.viewRange()[0] == pytest.approx([0.0, 900.0])
-    assert window._flow_plot.viewRange()[0] == pytest.approx([0.0, 900.0])
+    assert list(window._times) == [730.0, 910.0]
+    assert window._plot.viewRange()[0] == pytest.approx([300.0, 900.0])
+    assert window._flow_plot.viewRange()[0] == pytest.approx([300.0, 900.0])
     window.close()

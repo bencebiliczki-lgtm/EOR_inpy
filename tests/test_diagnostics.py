@@ -4,6 +4,8 @@ from threading import Event
 from time import monotonic, time
 
 from eor_control.diagnostics import (
+    HTML_EVENT_CAPACITY,
+    MEMORY_EVENT_CAPACITY,
     STRUCTURED_EVENT_FIELDS,
     DiagnosticCategory,
     DiagnosticLogger,
@@ -95,6 +97,19 @@ def test_events_can_be_read_incrementally_and_memory_cleared(tmp_path: Path) -> 
     assert [event.message for event in logger.events_after(first_sequence)] == ["second"]
     logger.clear_memory()
     assert logger.events_after(0) == ()
+
+
+def test_default_memory_log_discards_events_beyond_one_hundred(tmp_path: Path) -> None:
+    logger = DiagnosticLogger(tmp_path / "communication.html")
+    logger.configure(enabled=True, categories=DiagnosticCategory)
+
+    for index in range(MEMORY_EVENT_CAPACITY + 1):
+        logger.emit(DiagnosticCategory.RUNTIME, "CYCLE", str(index))
+
+    events = logger.events_after(0)
+    assert len(events) == MEMORY_EVENT_CAPACITY
+    assert events[0].message == "1"
+    assert events[-1].message == str(MEMORY_EVENT_CAPACITY)
 
 
 def test_hardware_events_are_written_to_separate_file(tmp_path: Path) -> None:
@@ -211,24 +226,35 @@ def test_cleanup_compresses_closed_logs_and_reports_directory_size(
     assert result.remaining_bytes == logger.directory_size_bytes
 
 
-def test_active_log_rotates_before_append_when_size_limit_is_reached(
+def test_logger_removes_previous_active_file_when_a_new_session_starts(
     tmp_path: Path,
 ) -> None:
     active = tmp_path / "application.html"
-    active.write_bytes(b"x" * 1024 * 1024)
+    active.write_text("previous session", encoding="utf-8")
     logger = DiagnosticLogger(active)
     logger.configure(enabled=True, categories=DiagnosticCategory)
-    logger.configure_retention(
-        LogRetentionSettings(maximum_file_size_mb=1)
-    )
 
-    logger.emit(DiagnosticCategory.SYSTEM, "STATE", "after rotation")
+    logger.emit(DiagnosticCategory.SYSTEM, "STATE", "new session")
     logger.flush()
 
-    rotated = tuple(tmp_path.glob("application-*.html"))
-    assert len(rotated) == 1
-    assert rotated[0].stat().st_size == 1024 * 1024
-    assert "after rotation" in active.read_text(encoding="utf-8")
+    report = active.read_text(encoding="utf-8")
+    assert "previous session" not in report
+    assert "new session" in report
+
+
+def test_html_log_retains_at_most_one_thousand_events(tmp_path: Path) -> None:
+    path = tmp_path / "application.html"
+    logger = DiagnosticLogger(path)
+    logger.configure(enabled=True, categories=DiagnosticCategory)
+
+    for index in range(HTML_EVENT_CAPACITY + 1):
+        logger.emit(DiagnosticCategory.SYSTEM, "STATE", f"event {index}")
+    logger.flush()
+
+    report = path.read_text(encoding="utf-8")
+    assert report.count('class="log-event') == HTML_EVENT_CAPACITY
+    assert "event 0" not in report
+    assert f"event {HTML_EVENT_CAPACITY}" in report
 
 
 def test_slow_disk_writer_does_not_block_diagnostic_emit(tmp_path: Path) -> None:

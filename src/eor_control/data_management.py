@@ -869,6 +869,16 @@ class NasSyncQueue:
                     "ALTER TABLE nas_sync_queue ADD COLUMN revision INTEGER NOT NULL DEFAULT 1"
                 )
 
+            self._pending_count = int(
+                self._connection.execute("SELECT COUNT(*) FROM nas_sync_queue").fetchone()[0]
+            )
+
+    @property
+    def pending_count(self) -> int:
+        """Cached summary; reading the UI status never loads queue rows."""
+        with self._lock:
+            return self._pending_count
+
     def enqueue(self, source_path: Path, relative_path: Path) -> None:
         relative = _validated_relative_path(relative_path)
         with self._lock, self._connection:
@@ -883,6 +893,9 @@ class NasSyncQueue:
                     revision=nas_sync_queue.revision + 1
                 """,
                 (relative.as_posix(), str(source_path.resolve()), datetime.now(UTC).isoformat()),
+            )
+            self._pending_count = int(
+                self._connection.execute("SELECT COUNT(*) FROM nas_sync_queue").fetchone()[0]
             )
 
     def pending(self) -> tuple[NasQueueItem, ...]:
@@ -902,10 +915,11 @@ class NasSyncQueue:
 
     def complete(self, relative_path: str, revision: int) -> None:
         with self._lock, self._connection:
-            self._connection.execute(
+            deleted = self._connection.execute(
                 "DELETE FROM nas_sync_queue WHERE relative_path = ? AND revision = ?",
                 (relative_path, revision),
             )
+            self._pending_count -= deleted.rowcount
 
     def fail(self, relative_path: str, message: str) -> None:
         with self._lock, self._connection:
@@ -960,7 +974,7 @@ class BackgroundNasSynchronizer:
 
     @property
     def pending_count(self) -> int:
-        return len(self._queue.pending())
+        return self._queue.pending_count
 
     @property
     def pending_errors(self) -> tuple[str, ...]:
