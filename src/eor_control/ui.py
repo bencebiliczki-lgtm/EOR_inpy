@@ -3,6 +3,7 @@ import os
 import shutil
 import sqlite3
 import sys
+from bisect import bisect_right
 from collections import deque
 from collections.abc import Callable, Iterable, Mapping
 from contextlib import suppress
@@ -160,7 +161,7 @@ from eor_control.hardware import (
     discover_hardware,
 )
 from eor_control.isco import IscoSerialConfig, open_isco_pump
-from eor_control.live_plot import PlotSeries
+from eor_control.live_plot import PlotSeries, volume_axis_range
 from eor_control.measurement import MeasurementChannels, MeasurementService
 from eor_control.ni import AnalogValveActuator, NidaqmxBackend, NidaqmxDataAcquisition
 from eor_control.preflight import (
@@ -736,6 +737,12 @@ def input_field_label(text: str, field: QWidget) -> QLabel:
     label.setBuddy(field)
     field.setAccessibleName(text)
     return label
+
+
+def _set_widget_style(widget: QWidget, style: str) -> None:
+    """Avoid Qt style repolishing on every telemetry/display update."""
+    if widget.styleSheet() != style:
+        widget.setStyleSheet(style)
 
 
 def format_dashboard_pressure(value: float) -> str:
@@ -5694,17 +5701,19 @@ class MeasurementHistoryView(QWidget):
         self._plot = pg.PlotWidget(title="Teljes rögzített mérés")
         self._plot.setLabel("left", "Érték")
         self._plot.getAxis("left").enableAutoSIPrefix(False)
-        self._plot.setLabel("bottom", "Eltelt idő", units="s")
+        self._plot.setLabel("bottom", "Nettó besajtolt térfogat", units="mL")
+        self._plot.getAxis("bottom").enableAutoSIPrefix(False)
         self._plot.showGrid(x=True, y=True, alpha=0.25)
         self._plot.setMouseEnabled(x=True, y=True)
         graph_layout.addWidget(self._plot, stretch=1)
-        self._stage_plot = pg.PlotWidget(title="Mérési fázisok idővonala")
+        self._stage_plot = pg.PlotWidget(title="Mérési fázisok besajtolt mennyisége")
         self._stage_plot.setObjectName("measurement_stage_timeline")
         self._stage_plot.setMaximumHeight(130)
         self._stage_plot.setMouseEnabled(x=True, y=False)
         self._stage_plot.setYRange(0.0, 1.0, padding=0.0)
         self._stage_plot.hideAxis("left")
-        self._stage_plot.setLabel("bottom", "Eltelt idő", units="s")
+        self._stage_plot.setLabel("bottom", "Nettó besajtolt térfogat", units="mL")
+        self._stage_plot.getAxis("bottom").enableAutoSIPrefix(False)
         self._stage_plot.setXLink(self._plot)
         graph_layout.addWidget(self._stage_plot)
         self._content_tabs.addTab(graph_page, "Grafikon")
@@ -5838,7 +5847,6 @@ class MeasurementHistoryView(QWidget):
         self._filtered_row_indices = tuple(selected_indices)
         self._table_page_index = 0
         self._refresh_table_page()
-        self._draw_stage_timeline(times, stage)
         stage_label = stage or "Összes mérési fázis"
         if not selected_indices:
             self._status.setText(
@@ -5846,17 +5854,35 @@ class MeasurementHistoryView(QWidget):
                 f"{len(self._source_paths)} fázisfájl"
             )
             return
-        series = numeric_series(self._table, (item[0] for item in self.SERIES))
+        series = numeric_series(
+            self._table,
+            {"injection_net_volume_ml"}
+            | {key for key, *_ in self.SERIES if self._checks[key].isChecked()},
+        )
+        # Each phase records its own net volume from zero. Join those measured
+        # quantities without introducing the wall-clock gap between phases.
+        volumes_list: list[float] = []
+        offset = 0.0
+        last_volume = 0.0
+        for _stage, start, end in measurement_stage_segments(self._table):
+            for value in series["injection_net_volume_ml"][start:end]:
+                volume = offset + value
+                volumes_list.append(volume)
+                if isfinite(volume):
+                    last_volume = volume
+            offset = last_volume
+        volumes = tuple(volumes_list)
+        self._draw_stage_timeline(volumes, stage)
         self._plot.addLegend()
         for key, label, unit, color in self.SERIES:
             if self._checks[key].isChecked():
                 self._plot.plot(
-                    [times[index] for index in selected_indices],
+                    [volumes[index] for index in selected_indices],
                     [series[key][index] for index in selected_indices],
                     pen=color,
                     name=f"{label} [{unit}]",
                 )
-        self._draw_events(stage, minimum_time, times[-1])
+        self._draw_events(stage, minimum_time, times[-1], times, volumes)
         duration = (
             times[selected_indices[-1]] - times[selected_indices[0]]
             if len(selected_indices) > 1
@@ -5872,10 +5898,9 @@ class MeasurementHistoryView(QWidget):
             self._plot.enableAutoRange(axis="y")
         elif self._y_max.value() > self._y_min.value():
             self._plot.setYRange(self._y_min.value(), self._y_max.value(), padding=0.0)
-        if isinstance(seconds, float):
-            self._plot.setXRange(max(times[0], minimum_time), times[-1], padding=0.0)
-        else:
-            self._plot.enableAutoRange(axis="x")
+        visible_volumes = np.asarray([volumes[index] for index in selected_indices])
+        lower, upper = volume_axis_range(visible_volumes)
+        self._plot.setXRange(lower, upper, padding=0.0)
 
     def add_event(self, event: MeasurementEvent) -> None:
         """Refresh both-history markers from the same durable event identity."""
@@ -5884,7 +5909,10 @@ class MeasurementHistoryView(QWidget):
         self._events = tuple(sorted(events.values(), key=lambda item: item.recorded_at_utc))
         self._refresh_plot()
 
-    def _draw_events(self, stage: str | None, minimum_time: float, maximum_time: float) -> None:
+    def _draw_events(
+        self, stage: str | None, minimum_time: float, maximum_time: float,
+        times: tuple[float, ...], volumes: tuple[float, ...],
+    ) -> None:
         colors = {
             "critical": "#d50000",
             "warning": "#f9a825",
@@ -5895,7 +5923,20 @@ class MeasurementHistoryView(QWidget):
         for event in self._events:
             if stage is not None and event.active_stage != stage:
                 continue
-            if not minimum_time <= event.elapsed_seconds <= maximum_time:
+            time_index = self._table.header.index("recorded_at_utc")
+            event_time = (
+                datetime.fromisoformat(event.recorded_at_utc)
+                - datetime.fromisoformat(self._table.rows[0][time_index])
+            ).total_seconds()
+            if not minimum_time <= event_time <= maximum_time:
+                continue
+            sample_index = bisect_right(times, event_time) - 1
+            stage_index = self._table.header.index("active_stage")
+            if (
+                sample_index < 0
+                or self._table.rows[sample_index][stage_index] != event.active_stage
+                or not isfinite(volumes[sample_index])
+            ):
                 continue
             y_value = next(
                 (
@@ -5917,7 +5958,7 @@ class MeasurementHistoryView(QWidget):
             )
             self._event_points.append(
                 {
-                    "pos": (event.elapsed_seconds, y_value),
+                    "pos": (volumes[sample_index], y_value),
                     "brush": pg.mkBrush(colors.get(event.severity, "#1565c0")),
                     "data": tooltip,
                 }
@@ -5966,7 +6007,7 @@ class MeasurementHistoryView(QWidget):
         self._table_page_index += 1
         self._refresh_table_page()
 
-    def _draw_stage_timeline(self, times: tuple[float, ...], selected_stage: str | None) -> None:
+    def _draw_stage_timeline(self, volumes: tuple[float, ...], selected_stage: str | None) -> None:
         palette = (
             "#1565c0",
             "#2e7d32",
@@ -5982,23 +6023,20 @@ class MeasurementHistoryView(QWidget):
         for stage, start, end in measurement_stage_segments(self._table):
             if selected_stage is not None and stage != selected_stage:
                 continue
-            start_time = times[start]
-            if end < len(times):
-                end_time = times[end]
-            elif end - start > 1:
-                end_time = times[end - 1] + (times[end - 1] - times[end - 2])
-            else:
-                end_time = start_time + 1.0
+            phase_volumes = [value for value in volumes[start:end] if isfinite(value)]
+            if not phase_volumes:
+                continue
+            lower, upper = min(phase_volumes), max(phase_volumes)
             color = colors.get(stage, "#607d8b")
             region = pg.LinearRegionItem(
-                values=(start_time, end_time),
+                values=(lower, upper),
                 movable=False,
                 brush=pg.mkBrush(f"{color}66"),
                 pen=pg.mkPen(color),
             )
             self._stage_plot.addItem(region)
             label = pg.TextItem(stage or "Nincs fázis", color="#e6edf3", anchor=(0.5, 0.5))
-            label.setPos((start_time + end_time) / 2.0, 0.5)
+            label.setPos((lower + upper) / 2.0, 0.5)
             self._stage_plot.addItem(label)
 
 
@@ -6986,6 +7024,7 @@ class DashboardWindow(QMainWindow):
         # The live dashboard is bounded; the complete raw run is persisted and
         # remains available on the measurement-history tab.
         self._times = PlotSeries(LIVE_PLOT_MAX_POINTS)
+        self._injected_volumes = PlotSeries(LIVE_PLOT_MAX_POINTS)
         self._jacket_pressures = PlotSeries(LIVE_PLOT_MAX_POINTS)
         self._injection_pressures = PlotSeries(LIVE_PLOT_MAX_POINTS)
         self._injection_flows = PlotSeries(LIVE_PLOT_MAX_POINTS)
@@ -6995,7 +7034,6 @@ class DashboardWindow(QMainWindow):
         self._pid_filtered_pressures = PlotSeries(LIVE_PLOT_MAX_POINTS)
         self._pid_setpoints = PlotSeries(LIVE_PLOT_MAX_POINTS)
         self._pid_valve_outputs = PlotSeries(LIVE_PLOT_MAX_POINTS)
-        self._elapsed_plot_times = np.empty(LIVE_PLOT_MAX_POINTS, dtype=np.float64)
         self._economy_display = bool(
             self._user_settings.value("display/economy", False, type=bool)
         )
@@ -7791,8 +7829,9 @@ class DashboardWindow(QMainWindow):
         self._plot.setMinimumWidth(0)
         self._plot.setLabel("left", "Nyomás", units="bar")
         self._plot.getAxis("left").enableAutoSIPrefix(False)
-        self._plot.setLabel("bottom", "Mérés kezdete óta eltelt idő", units="s")
+        self._plot.setLabel("bottom", "Nettó besajtolt térfogat", units="mL")
         self._plot.setLimits(xMin=0.0)
+        self._plot.getAxis("bottom").enableAutoSIPrefix(False)
         self._plot.showGrid(x=True, y=True, alpha=0.22)
         self._plot.setMouseEnabled(x=False, y=True)
         self._plot.addLegend()
@@ -7852,8 +7891,9 @@ class DashboardWindow(QMainWindow):
         self._flow_plot.setMinimumWidth(0)
         self._flow_plot.setLabel("left", "Térfogatáram", units="mL/h")
         self._flow_plot.getAxis("left").enableAutoSIPrefix(False)
-        self._flow_plot.setLabel("bottom", "Mérés kezdete óta eltelt idő", units="s")
+        self._flow_plot.setLabel("bottom", "Nettó besajtolt térfogat", units="mL")
         self._flow_plot.setLimits(xMin=0.0)
+        self._flow_plot.getAxis("bottom").enableAutoSIPrefix(False)
         self._flow_plot.showGrid(x=True, y=True, alpha=0.22)
         self._flow_plot.setMouseEnabled(x=False, y=True)
         self._flow_curve = self._flow_plot.plot(
@@ -7871,8 +7911,11 @@ class DashboardWindow(QMainWindow):
             self._pid_valve_curve,
             self._flow_curve,
         ):
-            curve.setDownsampling(auto=True, method="peak")
-            curve.setClipToView(True)
+            # Net volume is neither uniformly spaced nor necessarily increasing.
+            # Both pyqtgraph optimizations assume otherwise; our display buffer
+            # and explicit stride already bound the amount of rendering work.
+            curve.setDownsampling(auto=False)
+            curve.setClipToView(False)
         chart_splitter = QSplitter(Qt.Orientation.Vertical)
         chart_splitter.setObjectName("live_chart_splitter")
         chart_splitter.setChildrenCollapsible(False)
@@ -8829,8 +8872,7 @@ class DashboardWindow(QMainWindow):
     def _show_live_plot_window(self) -> None:
         if self._measurement_time_origin is None or not self._times:
             return
-        latest = max(1.0, self._times[-1] - self._measurement_time_origin)
-        earliest = max(0.0, latest - LIVE_PLOT_WINDOW_SECONDS)
+        earliest, latest = volume_axis_range(self._injected_volumes.view())
         for plot in (self._plot, self._flow_plot):
             plot.setLimits(xMin=earliest, xMax=latest)
             plot.setXRange(earliest, latest, padding=0.0)
@@ -8871,8 +8913,8 @@ class DashboardWindow(QMainWindow):
         stride = max(1, (len(self._times) + limit - 1) // limit)
         # Reverse-stride alignment always includes the newest sample.
         offset = (len(self._times) - 1) % stride
-        times = self._elapsed_plot_times[:len(self._times)]
-        np.subtract(self._times.view(), self._measurement_time_origin, out=times)
+        volumes = self._injected_volumes.view()
+        stationary = bool(np.all(volumes == volumes[0]))
         for curve, values in (
             (self._jacket_curve, self._jacket_pressures),
             (self._injection_curve, self._injection_pressures),
@@ -8885,7 +8927,13 @@ class DashboardWindow(QMainWindow):
             (self._pid_valve_curve, self._pid_valve_outputs),
         ):
             if curve.isVisible():
-                curve.setData(times[offset::stride], values.view()[offset::stride])
+                displayed_values = values.view()[offset::stride]
+                curve.setData(
+                    volumes[offset::stride], displayed_values,
+                    symbol="o" if stationary and np.isfinite(displayed_values).any() else None,
+                    symbolSize=5,
+                    symbolBrush=pg.mkPen(curve.opts["pen"]).color(), symbolPen=None,
+                )
         self._render_live_markers()
         if any(item.isVisible() for item in self._live_plot_items.values()):
             self._show_live_plot_window()
@@ -8905,7 +8953,10 @@ class DashboardWindow(QMainWindow):
                 id(points[-1]) if points else 0, limit,
             )
             if self._rendered_marker_keys.get(name) != key:
-                scatter.setData(points[-limit:])
+                scatter.setData([
+                    {field: value for field, value in point.items() if field != "elapsed_seconds"}
+                    for point in points[-limit:]
+                ])
                 self._rendered_marker_keys[name] = key
 
     def _trim_live_plot_data(self) -> None:
@@ -8915,6 +8966,7 @@ class DashboardWindow(QMainWindow):
         earliest_monotonic = self._times[-1] - LIVE_PLOT_WINDOW_SECONDS
         series = (
             self._times,
+            self._injected_volumes,
             self._jacket_pressures,
             self._injection_pressures,
             self._injection_flows,
@@ -8934,12 +8986,12 @@ class DashboardWindow(QMainWindow):
         self._pid_event_points = [
             point
             for point in self._pid_event_points
-            if cast(tuple[float, float], point["pos"])[0] >= earliest_elapsed
+            if cast(float, point["elapsed_seconds"]) >= earliest_elapsed
         ]
         self._alarm_points = [
             point
             for point in self._alarm_points
-            if cast(tuple[float, float], point["pos"])[0] >= earliest_elapsed
+            if cast(float, point["elapsed_seconds"]) >= earliest_elapsed
         ]
         self._pid_event_points = self._pid_event_points[-LIVE_PLOT_MAX_POINTS:]
         self._alarm_points = self._alarm_points[-LIVE_PLOT_MAX_POINTS:]
@@ -9190,7 +9242,8 @@ class DashboardWindow(QMainWindow):
     def _set_pressure_margin_display(self, margin_bar: float) -> None:
         warning = margin_bar < 0.0
         self._pressure_margin_label.setText(format_dashboard_pressure(margin_bar))
-        self._pressure_margin_label.setStyleSheet(
+        _set_widget_style(
+            self._pressure_margin_label,
             "background:transparent;font-size:20px;font-weight:700;color:"
             + ("#f57f17" if warning else "#66788a")
         )
@@ -11899,7 +11952,7 @@ class DashboardWindow(QMainWindow):
         self._show_modeless_dialog(dialog, finished=preflight_finished)
 
     def _begin_direct_measurement_after_preflight(self) -> None:
-        """Start acquisition and valve control without changing either pump."""
+        """Start acquisition, enabling the virtual pump model in simulation."""
         self._preflight_starts_measurement = False
         if not self._measurement_start_allowed():
             self._show_error(
@@ -11910,9 +11963,9 @@ class DashboardWindow(QMainWindow):
             return
         self._pending_measurement_pump_plan = None
         try:
-            # This only advances the application state. With simulated device
-            # autostart disabled it sends no FLOW/PRESS/RUN/STOP pump command.
-            self._devices.start(start_simulated_devices=False)
+            # Simulation needs its time-dependent pump model running so net
+            # volume advances. Hardware start still sends no pump command.
+            self._devices.start(start_simulated_devices=self._run_mode is RunMode.SIMULATION)
             self._devices.set_measurement_state(MeasurementState.WAITING_CONFIRMATION)
         except Exception as error:
             self._show_error(f"A mérés nem indítható: {error}")
@@ -12017,6 +12070,7 @@ class DashboardWindow(QMainWindow):
         self._measurement_time_origin = None
         self._last_cycle_result = None
         self._times.clear()
+        self._injected_volumes.clear()
         self._jacket_pressures.clear()
         self._injection_pressures.clear()
         self._injection_flows.clear()
@@ -12679,6 +12733,7 @@ class DashboardWindow(QMainWindow):
         self._measurement_time_origin = None
         self._last_cycle_result = None
         self._times.clear()
+        self._injected_volumes.clear()
         self._jacket_pressures.clear()
         self._injection_pressures.clear()
         self._injection_flows.clear()
@@ -12791,7 +12846,7 @@ class DashboardWindow(QMainWindow):
             if pid_state is PidState.ACTIVE
             else "#52677a"
         )
-        self._pid_state_label.setStyleSheet(f"color:{state_color};font-weight:700")
+        _set_widget_style(self._pid_state_label, f"color:{state_color};font-weight:700")
         self._pid_valve_output_label.setText(
             "SAFE"
             if result.command.output_percent is None
@@ -12979,6 +13034,7 @@ class DashboardWindow(QMainWindow):
         ):
             self._measurement_time_origin = snapshot.monotonic_seconds
         self._times.append(snapshot.monotonic_seconds)
+        self._injected_volumes.append(result.record.injection_net_volume_ml)
         self._jacket_pressures.append(snapshot.jacket_pump.pressure_bar)
         self._injection_pressures.append(snapshot.injection_pump.pressure_bar)
         self._injection_flows.append(snapshot.injection_pump.flow_ml_per_hour)
@@ -13027,7 +13083,8 @@ class DashboardWindow(QMainWindow):
                 )
                 self._pid_event_points.append(
                     {
-                        "pos": (latest, event_value),
+                        "pos": (result.record.injection_net_volume_ml, event_value),
+                        "elapsed_seconds": latest,
                         "brush": pg.mkBrush(event_color),
                         "data": (
                             f"{pid_state.value}; source={pid_pressure.source.value}; "
@@ -13163,7 +13220,8 @@ class DashboardWindow(QMainWindow):
         )
         self._alarm_points.append(
             {
-                "pos": (elapsed_seconds, y_value),
+                "pos": (result.record.injection_net_volume_ml, y_value),
+                "elapsed_seconds": elapsed_seconds,
                 "brush": pg.mkBrush("#d50000" if severity == "critical" else "#f9a825"),
                 "data": tooltip,
             }
@@ -13249,6 +13307,8 @@ class DashboardWindow(QMainWindow):
         # refresh. Live events are durable here, without rebuilding that view.
 
     def _add_current_event_marker(self, event: MeasurementEvent) -> None:
+        if not self._injected_volumes:
+            return
         y_value = next(
             (
                 value
@@ -13265,7 +13325,8 @@ class DashboardWindow(QMainWindow):
         colors = {"critical": "#d50000", "warning": "#f9a825", "operator": "#1565c0"}
         self._alarm_points.append(
             {
-                "pos": (event.elapsed_seconds, y_value),
+                "pos": (self._injected_volumes[-1], y_value),
+                "elapsed_seconds": event.elapsed_seconds,
                 "brush": pg.mkBrush(colors.get(event.severity, "#1565c0")),
                 "data": f"{event.event_id}\n{event.error_code}: {event.description}",
             }
@@ -13433,7 +13494,9 @@ class DashboardWindow(QMainWindow):
         label = self._connection_labels[key]
         label.setText(text)
         color = "#1b7f3a" if ok is True else "#b00020" if ok is False else "#9a6700"
-        label.setStyleSheet(f"background:transparent;color:{color};font-size:11px;font-weight:700")
+        _set_widget_style(
+            label, f"background:transparent;color:{color};font-size:11px;font-weight:700",
+        )
 
     def _set_all_connections(self, text: str, *, ok: bool | None) -> None:
         color = "#1b7f3a" if ok is True else "#b00020" if ok is False else "#66788a"
@@ -13835,21 +13898,21 @@ class DashboardWindow(QMainWindow):
             )
             if self._runtime.paused:
                 self._recording_status_label.setText("Ⅱ RÖGZÍTÉS SZÜNETEL")
-                self._recording_status_label.setStyleSheet("color:#9a6700;font-weight:800")
+                _set_widget_style(self._recording_status_label, "color:#9a6700;font-weight:800")
             else:
                 self._recording_status_label.setText(
                     "● SZIMULÁCIÓ RÖGZÍTÉS AKTÍV"
                     if self._run_mode is RunMode.SIMULATION
                     else "● RÖGZÍTÉS AKTÍV"
                 )
-                self._recording_status_label.setStyleSheet("color:#1b7f3a;font-weight:800")
+                _set_widget_style(self._recording_status_label, "color:#1b7f3a;font-weight:800")
             self._recording_details_label.setText(
                 f"Fájl: {path}\nMéret: {size / 1024:.1f} KiB; utolsó rögzítési ciklus: {updated}"
             )
             return
 
         self._recording_status_label.setText("RÖGZÍTÉS NEM AKTÍV")
-        self._recording_status_label.setStyleSheet("color:#66788a;font-weight:800")
+        _set_widget_style(self._recording_status_label, "color:#66788a;font-weight:800")
         self._recording_details_label.setText(
             (
                 "Előkészített szimulációs mérési fájl: "

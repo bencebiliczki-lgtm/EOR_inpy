@@ -1,4 +1,5 @@
 import os
+from collections.abc import Iterator
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -10,7 +11,7 @@ import pytest
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PySide6.QtCore import QSettings, Qt, QTimer  # noqa: E402
+from PySide6.QtCore import QCoreApplication, QEvent, QSettings, Qt, QTimer  # noqa: E402
 from PySide6.QtWidgets import (  # noqa: E402
     QAbstractItemView,
     QAbstractScrollArea,
@@ -162,12 +163,25 @@ from eor_control.ui import (  # noqa: E402
 
 
 @pytest.fixture(autouse=True)
-def isolated_dashboard_settings(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def isolated_dashboard_settings(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> Iterator[None]:
     """Dashboard tests must neither read nor overwrite the operator's settings."""
     monkeypatch.setattr(
         "eor_control.ui.portable_user_settings",
         lambda: QSettings(str(tmp_path / "dashboard.ini"), QSettings.Format.IniFormat),
     )
+    yield
+    # Closed dashboards otherwise accumulate and every later theme change
+    # repolishes all of them. Dispose only windows already safely shut down.
+    from eor_control.ui import DashboardWindow
+
+    app = QApplication.instance()
+    if isinstance(app, QApplication):
+        for widget in app.topLevelWidgets():
+            if isinstance(widget, DashboardWindow) and widget._shutdown_started:
+                widget.deleteLater()
+        QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
 
 
 def test_hardware_activation_only_records_connected_pumps() -> None:
@@ -4426,10 +4440,17 @@ def test_dashboard_loads_projects_and_stages_from_sqlite(
     configuration = window._current_configuration()
     assert configuration["pid"]["direction"] == "reverse"
     window._apply_pid()
+    context = window._selected_measurement_context()
+    assert context is not None
+    window._control_loop.start_or_resume_volume_tracking(context)
     window._devices.start()
     window._runtime.start(window._runtime_settings())
-    sleep(0.15)
-    application().processEvents()
+    # Display updates deliberately run at 2 Hz, independently of control I/O.
+    deadline = monotonic() + 2.0
+    while window._last_cycle_result is None and monotonic() < deadline:
+        application().processEvents()
+        sleep(0.01)
+    assert window._last_cycle_result is not None
     assert window._valve.output_percent is not None
     assert window._connection_labels["jacket"].text() == "KAPCSOLÓDVA"
     assert window._connection_labels["line_daq"].text() == "KAPCSOLÓDVA"
@@ -4695,7 +4716,7 @@ def test_dashboard_marks_warning_and_critical_alarms_on_graph(
     differential_x, differential_values = window._differential_curve.getData()
     assert differential_x is not None
     assert differential_values is not None
-    assert differential_x.tolist() == [0.0]
+    assert differential_x.tolist() == [1.0]  # Recorded injected volume in mL.
     assert differential_values.tolist() == [2.0]
     assert len(window._alarm_points) == 1
     assert "FIGYELMEZTETÉS" in str(window._alarm_points[0]["data"])
@@ -4784,16 +4805,16 @@ def test_live_plots_show_only_the_latest_ten_minutes(
 
     window._handle_cycle(ControlCycleResult(MeasurementRecord(snapshot, 1.0, "Teszt"), command))
     later = replace(snapshot, monotonic_seconds=730.0)
-    window._handle_cycle(ControlCycleResult(MeasurementRecord(later, 1.0, "Teszt"), command))
+    window._handle_cycle(ControlCycleResult(MeasurementRecord(later, 2.0, "Teszt"), command))
 
     assert list(window._times) == [730.0]
-    assert window._plot.viewRange()[0] == pytest.approx([120.0, 720.0])
-    assert window._flow_plot.viewRange()[0] == pytest.approx([120.0, 720.0])
+    assert window._plot.viewRange()[0] == pytest.approx([1.5, 2.5])
+    assert window._flow_plot.viewRange()[0] == pytest.approx([1.5, 2.5])
 
     newest = replace(snapshot, monotonic_seconds=910.0)
-    window._handle_cycle(ControlCycleResult(MeasurementRecord(newest, 1.0, "Teszt"), command))
+    window._handle_cycle(ControlCycleResult(MeasurementRecord(newest, 4.0, "Teszt"), command))
 
     assert list(window._times) == [730.0, 910.0]
-    assert window._plot.viewRange()[0] == pytest.approx([300.0, 900.0])
-    assert window._flow_plot.viewRange()[0] == pytest.approx([300.0, 900.0])
+    assert window._plot.viewRange()[0] == pytest.approx([2.0, 4.0])
+    assert window._flow_plot.viewRange()[0] == pytest.approx([2.0, 4.0])
     window.close()

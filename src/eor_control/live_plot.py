@@ -6,6 +6,19 @@ import numpy as np
 from numpy.typing import NDArray
 
 
+def volume_axis_range(values: NDArray[np.float64]) -> tuple[float, float]:
+    """Cover measured net volumes, including stationary or decreasing volume."""
+    finite = values[np.isfinite(values)]
+    if not finite.size:
+        return 0.0, 1.0
+    lower, upper = float(finite.min()), float(finite.max())
+    if lower == upper:
+        margin = max(0.5, abs(lower) * 0.01)
+        lower = max(0.0, lower - margin) if lower >= 0.0 else lower - margin
+        upper += margin
+    return lower, upper
+
+
 class PlotSeries:
     """Mirrored circular array exposing chronological, zero-copy slices.
 

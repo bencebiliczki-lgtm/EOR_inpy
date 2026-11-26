@@ -476,3 +476,29 @@ takarékos módban, görbék ki/be kapcsolásával és történeti fülváltáss
 Rögzíteni kell a CPU- és memóriahasználatot, a UI válaszkészségét és a
 vezérlési watchdog eredményét. A fejlesztői tesztek nem helyettesítik ezt
 a Dell OptiPlex 780 gépen végzett teljesítménymérést.
+
+A térfogat alapú X tengely tesztjei külön ellenőrzik a mért, változatlan és
+csökkenő nettó térfogatot, a térfogattól független 10 perces jelölőelévülést,
+a resetet, valamint a történeti esemény UTC szerinti mintához illesztését.
+A teljes mérés regressziós tesztje időben eltolt fázisokkal ellenőrzi a
+folyamatos összesített térfogattengelyt, az eseményjelölők helyét és az alsó
+fázissávok mL-ben megadott tartományát, közös tengelybeállítással.
+A már biztonságosan leállított dashboardokat a UI-tesztek végén töröljük,
+hogy a későbbi témaváltások ne formázzák újra a korábbi tesztablakokat.
+
+A kirajzolási regresszió a pyqtgraph tényleges megjelenítési adatsorát
+(`getData`) is ellenőrzi, amikor a nettó térfogat visszatér a kezdőérték
+közelébe. Álló térfogatnál külön ellenőrizzük a látható pontjelölést és a
+tengelytartományt. A térfogattengelyen nincs automatikus pyqtgraph-ritkítás
+vagy clip-to-view vágás: ezek egyenletes, illetve növekvő X adatokat
+feltételeznek. A rajzolási terhelést továbbra is a meglévő pontkorlát szabja meg.
+
+A közvetlen szimulációs indítás regressziója a kezelői Start útvonalon futtatja
+az előellenőrzést, a vezérlési szálat és a kijelzési időzítőt. Virtuális pumpaidő
+előreléptetése után a ténylegesen mért nettó térfogatnak és mindkét élő grafikon
+kirajzolt X koordinátájának növekednie kell; önmagában a futó runtime nem elég.
+
+Az élő kijelzés regressziója változatlan státusz esetén nem engedi a címkék
+stílusának ismételt alkalmazását (Qt repolish), de valódi figyelmeztetéskor
+ellenőrzi a színváltást. A watchdog alapértékei és leállítási feltételei nem
+változnak; a célgépen külön ellenőrizni kell a kirajzolás melletti ciklusidőket.

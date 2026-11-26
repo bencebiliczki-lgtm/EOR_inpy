@@ -394,6 +394,10 @@ A konfiguráció legyen verziózott, és a mérés indulásakor készüljön ró
 - Szimulációs módban mérést kizárólag bekapcsolt Developer móddal lehessen
   indítani. A felületi gombtiltás mellett az alkalmazási indítási útvonal is
   utasítsa el a Developer módon kívüli szimulációs indítást.
+- Közvetlen szimulációs mérésindításkor a virtuális pumpamodellek is induljanak
+  el a beállított térfogatárammal, hogy a számított nettó térfogat és a grafikon
+  X koordinátája előrehaladjon. Ez kizárólag szimulációs működés; a közvetlen
+  hardvermérés indítása továbbra sem küldhet pumpaparancsot.
 - Developer módban a szimuláció külön hibatesztelő beállítási oldalt kapjon.
   A pumpamodell explicit `LOCAL/REMOTE/CONFIGURED/RUNNING/HOLDING/STOPPED/FAULT`
   állapotokat, időfüggő nyomásrámpát, térfogyást és a PC-től független saját
@@ -475,3 +479,25 @@ Mérésindítási konfiguráció
 - A változatlan státuszszövegek és stílusok nem kerülnek újra Qt-be.
   A NAS-státusz memóriában tartott darabszámot használ; a háttérmentés,
   szinkronizálás és kötegelt HTML-naplózás ütemezése változatlan.
+
+### Térfogat szerinti mérési diagramok
+
+Az élő nyomás- és térfogatáram-diagram, valamint a történeti mérési grafikon
+X tengelye a rögzített nettó besajtolt térfogatot mutatja mL-ben
+(`injection_net_volume_ml`). Nem a névleges térfogatáramból vagy az időből
+számított közelítést használja. Azonos vagy csökkenő térfogatnál is a mért
+értékek és a minták sorrendje marad érvényes. A tengely nulla térfogatnál
+és egyetlen mintánál is véges tartományt kap.
+
+Az élő nézet továbbra is az utolsó 10 perc legfeljebb 1500 mintáját tartja;
+a jelölők elévülése idő szerint történik, nem térfogat szerint.
+A teljes mérés nézetében az egymást követő fázisok nettó besajtolt térfogata
+összeadódik: az új fázis az előző utolsó érvényes térfogatától folytatódik.
+A fázisok közötti várakozás nem hoz létre tengelyugrást. Az alsó fázisábra
+ugyanazt az összesített térfogattengelyt használja mL-ben, közös nagyítással
+és eltolással; a fázissávok a ténylegesen mért térfogattartományt fedik le.
+A fázisszűrés megtartja a teljes mérés térfogatreferenciáját.
+A történeti időszűrő időalapú marad. A történeti
+jelölőket az esemény UTC időbélyegéhez tartozó legutóbbi rögzített minta
+összesített nettó térfogatához illeszti a nézet, azonos fázison belül; a mintavétel
+miatt ez közelítés. A nyers időbélyegek, az adatmentés és a vezérlés nem változnak.
